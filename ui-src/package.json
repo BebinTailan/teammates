@@ -1,0 +1,14 @@
+{
+  "name": "teammates-ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@lobehub/icons-static-svg": "^1.107.0",
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "simple-icons": "^16.41.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
