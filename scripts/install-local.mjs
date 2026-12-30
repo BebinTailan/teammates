@@ -22,6 +22,8 @@ const COPY_ITEMS = [
   "SECURITY.md",
   "CONTRIBUTING.md",
   "CHANGELOG.md",
+  ".teammates",
+  "rust-core/checksums.json",
   "assets",
   "agents",
   "rules",
@@ -48,6 +50,7 @@ for (const rel of COPY_ITEMS) {
   const src = path.join(root, rel);
   const dst = path.join(targetDir, rel);
   if (!fs.existsSync(src)) continue;
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.cpSync(src, dst, { recursive: true, force: true });
 }
 

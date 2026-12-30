@@ -15,6 +15,7 @@ import { buildRoleHeader, getCliDiscovery, resolveTierModel, runSingleCli } from
 import { extractCrispSummary, summarizeWithLocalLlm } from "./local-llm.mjs";
 import { rustCore } from "./rust-bridge.mjs";
 import { applyWorktreeToRepo, captureWorktreeDiff, createIsolatedWorktree, discardWorktree, isGitRepo, rollbackWorktreePatch, verifyWorktreeWithCommand } from "./worktree.mjs";
+import { appendJournalEvent, getResumableWorkers, reconcileInterruptedRun, summarizeJournal } from "./journal.mjs";
 import {
   acquireSessionLease,
   CACHE_DIR,
@@ -45,6 +46,53 @@ function hasActiveWorkersInSession(sid, excludeWorkerId = null) {
     }
   }
   return false;
+}
+
+export function reconcileSessionRun(run) {
+  if (!run) return { changed: false, interruptedWorkers: [], resumableWorkers: [] };
+  const rec = reconcileInterruptedRun(run, activeWorkers);
+  if (rec.changed) {
+    saveLiveRun(run);
+  }
+  return rec;
+}
+
+export async function resumeFailedWorkers({ sessionId, project, cwd }) {
+  const sid = sanitizeSessionId(sessionId);
+  if (!sid) return { ok: false, resumed: [], message: "Session invalide." };
+  const realCodex = getCliDiscovery().resolvedDefaults.chatgpt.master;
+  const run = loadLiveRun(sid, realCodex);
+  if (!run) return { ok: false, resumed: [], message: "Session introuvable." };
+
+  reconcileSessionRun(run);
+  const resumable = getResumableWorkers(run);
+  if (resumable.length === 0) {
+    return { ok: true, resumed: [], message: "Tous les workers sont déjà terminés — rien à reprendre (0 token dépensé)." };
+  }
+
+  const resumeId = `res-${crypto.randomUUID().slice(0, 8)}`;
+  appendJournalEvent(sid, {
+    type: "run_resume",
+    runId: run.runId,
+    resumeId,
+    workers: resumable.map((w) => w.id),
+  });
+
+  const results = await Promise.all(
+    resumable.map((w) => retrySingleWorker({ sessionId: sid, workerId: w.id, project, cwd }))
+  );
+  const okCount = results.filter((r) => r.ok).length;
+  appendJournalEvent(sid, {
+    type: "run_end",
+    runId: run.runId,
+    resumeId,
+    status: okCount === resumable.length ? "completed" : "partial",
+  });
+  return {
+    ok: okCount > 0,
+    resumed: resumable.map((w) => w.handle),
+    message: `⚡ Reprise sélective terminée : ${okCount}/${resumable.length} worker(s) récupéré(s) (workers déjà réussis préservés).`,
+  };
 }
 
 export function cancelActiveWorker(sessionId, workerId) {
@@ -109,6 +157,7 @@ export async function retrySingleWorker({ sessionId, workerId, project, cwd }) {
     taskLabel: `↻ Retry · ${tierCfg.badge}`,
   };
   saveLiveRun(run);
+  appendJournalEvent(sid, { type: "worker_start", runId: run.runId, workerId: worker.id, attemptId, retry: true });
 
   const sink = createNodeStreamSink(run, worker.id, `↻ Retry · ${tierCfg.badge}`, attemptId);
   let activeWt = null;
@@ -137,6 +186,7 @@ export async function retrySingleWorker({ sessionId, workerId, project, cwd }) {
 
     if (res.ok) {
       setNodeStatus(run, worker.id, "done", { taskLabel: tierCfg.badge, attemptId });
+      appendJournalEvent(sid, { type: "worker_done", runId: run.runId, workerId: worker.id, attemptId, elapsedMs: res.elapsedMs || 0 });
       pushRunEvent(run, {
         phase: "done",
         from: worker.id,
@@ -155,6 +205,13 @@ export async function retrySingleWorker({ sessionId, workerId, project, cwd }) {
       return { ok: true, message: `↻ ${worker.handle} relancé et terminé avec succès.` };
     }
     setNodeStatus(run, worker.id, res.cancelled ? "cancelled" : "error", { taskLabel: res.cancelled ? "⏹ Annulé" : "Erreur Retry", attemptId });
+    appendJournalEvent(sid, {
+      type: res.cancelled ? "worker_cancelled" : "worker_error",
+      runId: run.runId,
+      workerId: worker.id,
+      attemptId,
+      reason: String(res.error || res.errorKind || "retry_failed").slice(0, 160),
+    });
     if (!hasActiveWorkersInSession(sid)) {
       run.status = "completed";
     }
@@ -1354,6 +1411,14 @@ export async function executeMultiSwarmMission({
     }
     delete run.pendingGate;
 
+    appendJournalEvent(sidLock, {
+      type: "run_start",
+      runId: run.runId,
+      execMode: resolvedExecMode,
+      playbookId: run.playbookId || null,
+      workers: plannedRoster.map((w) => ({ workerId: w.id, handle: w.handle, cluster: w.cluster, role: w.role })),
+    });
+
     const countSummary = ALL_AGENTS.map((a) => {
       const n = plannedRoster.filter((w) => w.cluster === a).length;
       return n > 0 ? `${n} ${AGENT_LABELS[a]}` : null;
@@ -1470,6 +1535,7 @@ export async function executeMultiSwarmMission({
         activeWorkers.set(regKey, { controller, attemptId, runId: run.runId, startedAt: Date.now() });
 
         setNodeStatus(run, subAgent.id, "working", { taskLabel: `${tierCfg.badge} · ${subAgent.role}`, attemptId, lastPrompt: taskPrompt });
+        appendJournalEvent(sidLock, { type: "worker_start", runId: run.runId, workerId: subAgent.id, attemptId, cluster });
         const streamSink = createNodeStreamSink(run, subAgent.id, `${tierCfg.badge}…`, attemptId);
         // Optional Isolated Git Worktree when worktreeMode + allowWrite are enabled on a Git repo
         let activeWt = null;
@@ -1521,6 +1587,15 @@ export async function executeMultiSwarmMission({
                 verification: verifyRes,
               });
               saveLiveRun(run);
+              appendJournalEvent(sidLock, {
+                type: "worktree_captured",
+                runId: run.runId,
+                workerId: subAgent.id,
+                attemptId,
+                worktreeId: activeWt.id,
+                files: diffInfo.files.map((f) => f.file),
+                snapshotHash: diffInfo.snapshotHash,
+              });
             } else {
               discardWorktree(activeWt);
             }
@@ -1534,9 +1609,18 @@ export async function executeMultiSwarmMission({
         setNodeStatus(
           run,
           subAgent.id,
-          res.ok ? "waiting" : res.cancelled ? "cancelled" : res.errorKind === "quota" ? "relayed" : "error",
+          res.ok ? "done" : res.cancelled ? "cancelled" : res.errorKind === "quota" ? "relayed" : "error",
           { taskLabel: res.ok ? res.tierBadge : res.cancelled ? "⏹ Annulé" : "Relais activé", attemptId }
         );
+        appendJournalEvent(sidLock, {
+          type: res.ok ? "worker_done" : res.cancelled ? "worker_cancelled" : "worker_error",
+          runId: run.runId,
+          workerId: subAgent.id,
+          attemptId,
+          elapsedMs: res.elapsedMs || 0,
+          cached: Boolean(res.cached),
+          reason: res.ok ? undefined : String(res.error || res.errorKind || "error").slice(0, 160),
+        });
       }
 
       if (!res.ok && allowRelayHandoff && project.failover && ["quota", "quota_cooldown", "timeout"].includes(res.errorKind)) {
@@ -1838,6 +1922,7 @@ export async function executeMultiSwarmMission({
     }
     run.finalSynthesis = finalSynthesis || fullReportText;
     saveLiveRun(run);
+    appendJournalEvent(sidLock, { type: "run_end", runId: run.runId, status: run.status });
 
     const participants = Array.from(
       new Set([...(geminiWorkers.length > 0 && !geminiZero ? ["gemini"] : []), ...okRecords.map((r) => r.worker.cluster)])

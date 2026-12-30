@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "pre-commit-review",
+  "title": "Pre-Commit Review (Repo)",
+  "description": "Revue multi-agents du git diff avant commit : logique, concurrence, sécurité (Claude-Lite) et verdict Go/No-Go.",
+  "execMode": "swarm",
+  "tags": ["git", "review", "pre-commit"],
+  "workers": [
+    {
+      "id": "lead",
+      "cluster": "gemini",
+      "handle": "@gemini-lead",
+      "name": "Gemini Lead",
+      "role": "Coordinateur Pré-Commit",
+      "tier": "master"
+    },
+    {
+      "id": "logic",
+      "cluster": "chatgpt",
+      "handle": "@gpt-diff-check",
+      "name": "GPT Diff & Regressions",
+      "role": "Auditeur Logique & Tests",
+      "task": "Analyse le diff Git courant. Signale uniquement les bugs réels, courses de concurrence ou tests manquants en citant les fichiers exacts."
+    },
+    {
+      "id": "sec",
+      "cluster": "claude",
+      "handle": "@claude-sec-lite",
+      "name": "Claude Lite Sécurité",
+      "role": "Auditeur Sécurité (Lite)",
+      "task": "Audit chirurgical court : path traversal, injection de commandes, fuite de secrets ou contournement de garde-fous."
+    },
+    {
+      "id": "judge",
+      "cluster": "chatgpt",
+      "handle": "@gpt-go-nogo",
+      "name": "GPT Go/No-Go Judge",
+      "role": "Juge Release",
+      "isJudge": true,
+      "task": "Synthétise une checklist Go/No-Go actionnable en 5 puces maximum."
+    }
+  ]
+}

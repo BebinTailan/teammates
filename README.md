@@ -18,13 +18,13 @@ Run AI coding agents in parallel inside Google Antigravity, review isolated Git 
     <img src="https://img.shields.io/github/actions/workflow/status/BebinTailan/teammates/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" />
   </a>
   <a href="https://github.com/BebinTailan/teammates/tags">
-    <img src="https://img.shields.io/badge/release-v10.3.0-0A84FF?style=for-the-badge" alt="Version 10.3.0" />
+    <img src="https://img.shields.io/badge/release-v11.0.0-0A84FF?style=for-the-badge" alt="Version 11.0.0" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-30D158?style=for-the-badge" alt="MIT License" />
   </a>
   <img src="https://img.shields.io/badge/Rust%20Core-550%20KB%20%C2%B7%200%20Crates-F97316?style=for-the-badge&labelColor=141418" alt="Rust Core 550 KB Zero Crates" />
-  <img src="https://img.shields.io/badge/Tests-25%2F25%20Passing-30D158?style=for-the-badge&labelColor=141418" alt="25/25 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-27%2F27%20Passing-30D158?style=for-the-badge&labelColor=141418" alt="27/27 Tests Passing" />
 </p>
 
 <p>
@@ -58,7 +58,7 @@ Unisolated AI coding CLIs reload user MCP servers, plugins, slash commands, glob
 | **Release binary size** | **550 KB** (LTO + stripped) |
 | **Third-party Rust dependencies** | **0** (100% `std`-only Rust) |
 | **Stdio JSON-Lines IPC latency** | **0.05 – 0.62 ms** avg |
-| **Automated verification** | **25 / 25 tests** (13 Rust + 12 Node/MCP) |
+| **Automated verification** | **27 / 27 tests** (13 Rust + 14 Node/MCP) · `npm run bench` · `npm run doctor` |
 | **Platform resilience** | Automatic feature-parity JS fallback |
 
 > [!NOTE]

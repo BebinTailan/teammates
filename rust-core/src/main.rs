@@ -17,7 +17,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::time::Instant;
 
-const CORE_VERSION: &str = "10.4.0";
+const CORE_VERSION: &str = "11.0.0";
 
 fn handle_command(cmd: &str, params: &JsonValue) -> Result<JsonValue, String> {
     let t0 = Instant::now();

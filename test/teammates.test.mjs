@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,13 +9,25 @@ import { fileURLToPath } from "node:url";
 
 import { SERVER_VERSION } from "../server/constants.mjs";
 import { compareSemverDesc } from "../server/discovery.mjs";
+import { appendJournalEvent, getResumableWorkers, readJournal, reconcileInterruptedRun, summarizeJournal } from "../server/journal.mjs";
 import { extractCrispSummary } from "../server/local-llm.mjs";
 import { aggregateDebateBoard, parseDebateBallot } from "../server/orchestrator.mjs";
+import { loadPlaybooks, resolvePlaybook, validatePlaybook } from "../server/playbooks.mjs";
 import { jsEstimateTokens, jsPackContext, jsSolveRoute, rustCore } from "../server/rust-bridge.mjs";
 import { resolveTierModel, spawnCli } from "../server/cli-runners.mjs";
 import { computeQuotaRecoveryTimeline, defaultProject, normalizeUsageStats, redactSecrets, sanitizeProject } from "../server/store.mjs";
-import { applyWorktreeToRepo, captureWorktreeDiff, createIsolatedWorktree, discardWorktree, rollbackWorktreePatch, verifyWorktreeWithCommand } from "../server/worktree.mjs";
+import {
+  applyWorktreeToRepo,
+  captureWorktreeDiff,
+  createIsolatedWorktree,
+  detectWorktreeOverlaps,
+  discardWorktree,
+  rollbackWorktreePatch,
+  verifyWorktreeWithCommand,
+} from "../server/worktree.mjs";
 import { handleMessage, TOOLS } from "../server/index.mjs";
+import { collectDoctorReport } from "../scripts/doctor.mjs";
+import { fetchRustCore } from "../scripts/fetch-rust-core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -344,5 +357,200 @@ test("v10.4: Per-file Worktree apply (incl. untracked), traversal guard, 1-click
     assert.equal(fs.existsSync(path.join(tmpRepo, "new-file.txt")), false);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test("v11.0: Durable JSONL journal crash-recovery, Playbooks closed-schema, Cross-Worker Overlaps & Zero-Cargo SHA-256 Doctor", async () => {
+  // 1. Durable JSONL Journal + Truncated-tail recovery + Resume-failed-only reconciliation
+  const tmpJournalDir = fs.mkdtempSync(path.join(os.tmpdir(), "tm-journal-v11-"));
+  try {
+    const sid = "v11-crash-test";
+    appendJournalEvent(sid, { type: "run_start", runId: "r1", workers: [{ workerId: "chatgpt:w1" }, { workerId: "claude:w2" }] }, { baseDir: tmpJournalDir });
+    appendJournalEvent(sid, { type: "worker_done", runId: "r1", workerId: "chatgpt:w1", attemptId: "a1" }, { baseDir: tmpJournalDir });
+    appendJournalEvent(sid, { type: "worker_start", runId: "r1", workerId: "claude:w2", attemptId: "a2" }, { baseDir: tmpJournalDir });
+
+    // Simulate mid-write crash (partial JSON line without trailing newline)
+    const jPath = path.join(tmpJournalDir, `${sid}.jsonl`);
+    fs.appendFileSync(jPath, '{"v":1,"seq":4,"type":"worker_do', "utf8");
+
+    const parsed = readJournal(sid, { baseDir: tmpJournalDir });
+    assert.equal(parsed.truncatedTail, true);
+    assert.equal(parsed.events.length, 3);
+    assert.equal(parsed.lastSeq, 3);
+
+    const mockRun = {
+      sessionId: sid,
+      runId: "r1",
+      status: "running",
+      roster: [
+        { id: "gemini:master", handle: "@gemini-master", cluster: "gemini" },
+        { id: "chatgpt:w1", handle: "@gpt-w1", cluster: "chatgpt" },
+        { id: "claude:w2", handle: "@claude-w2", cluster: "claude" },
+      ],
+      nodeStates: {
+        "gemini:master": { status: "waiting" },
+        "chatgpt:w1": { status: "done", attemptId: "a1" },
+        "claude:w2": { status: "working", attemptId: "a2" },
+      },
+    };
+    const rec = reconcileInterruptedRun(mockRun, new Map(), { baseDir: tmpJournalDir });
+    assert.equal(rec.changed, true);
+    assert.deepEqual(rec.interruptedWorkers, ["claude:w2"]);
+    assert.equal(mockRun.nodeStates["chatgpt:w1"].status, "done"); // Preserved!
+    assert.equal(mockRun.nodeStates["claude:w2"].status, "interrupted");
+    assert.deepEqual(
+      getResumableWorkers(mockRun).map((w) => w.id),
+      ["claude:w2"]
+    );
+    const sum = summarizeJournal(sid, { baseDir: tmpJournalDir });
+    assert.equal(sum.workers["chatgpt:w1"].status, "done");
+    assert.equal(sum.workers["claude:w2"].status, "interrupted");
+  } finally {
+    fs.rmSync(tmpJournalDir, { recursive: true, force: true });
+  }
+
+  // 2. Shareable Repo Playbooks loader & closed-schema security guard
+  const catalog = loadPlaybooks(ROOT);
+  assert.ok(catalog.playbooks.some((p) => p.qualifiedId === "builtin:pre-commit-review"));
+  assert.ok(catalog.playbooks.some((p) => p.qualifiedId === "repo:pre-commit-review"));
+  assert.ok(catalog.playbooks.some((p) => p.qualifiedId === "repo:security-pr-audit"));
+  assert.ok(catalog.playbooks.some((p) => p.qualifiedId === "repo:rust-perf-pass"));
+  assert.equal(catalog.diagnostics.length, 0);
+  assert.ok(resolvePlaybook(catalog, "repo:pre-commit-review"));
+
+  // Closed schema MUST reject dangerous privilege-escalation keys
+  const badPb = validatePlaybook(
+    {
+      schemaVersion: 1,
+      id: "evil-pb",
+      title: "Evil",
+      description: "Tries to escalate",
+      allowWrite: true,
+      workers: [{ id: "w1", cluster: "chatgpt", role: "coder" }],
+    },
+    "evil.json"
+  );
+  assert.equal(badPb.ok, false);
+
+  // 3. Cross-Worker Overlap Detector (0 extra LLM calls)
+  const patchWorkerA = [
+    "diff --git a/src/app.js b/src/app.js",
+    "--- a/src/app.js",
+    "+++ b/src/app.js",
+    "@@ -10,4 +10,4 @@",
+    " line10",
+    "-old11",
+    "-old12",
+    "+new11A",
+    "+new12A",
+    " line13",
+    "diff --git a/src/disjoint.js b/src/disjoint.js",
+    "--- a/src/disjoint.js",
+    "+++ b/src/disjoint.js",
+    "@@ -2,2 +2,2 @@",
+    "-a",
+    "+aA",
+    " b",
+    "diff --git a/src/removed.js b/src/removed.js",
+    "deleted file mode 100644",
+    "--- a/src/removed.js",
+    "+++ /dev/null",
+  ].join("\n");
+
+  const patchWorkerB = [
+    "diff --git a/src/app.js b/src/app.js",
+    "--- a/src/app.js",
+    "+++ b/src/app.js",
+    "@@ -11,3 +11,3 @@",
+    "-old11",
+    "-old12",
+    "+new11B",
+    "+new12B",
+    " line13",
+    "diff --git a/src/disjoint.js b/src/disjoint.js",
+    "--- a/src/disjoint.js",
+    "+++ b/src/disjoint.js",
+    "@@ -40,2 +40,2 @@",
+    "-z",
+    "+zB",
+    " end",
+    "diff --git a/src/removed.js b/src/removed.js",
+    "--- a/src/removed.js",
+    "+++ b/src/removed.js",
+    "@@ -1,2 +1,2 @@",
+    "-x",
+    "+y",
+  ].join("\n");
+
+  const ov = detectWorktreeOverlaps([
+    { id: "wt-a", workerHandle: "@gpt-a", status: "ready", patch: patchWorkerA },
+    { id: "wt-b", workerHandle: "@gpt-b", status: "ready", patch: patchWorkerB },
+  ]);
+  assert.equal(ov.hasOverlaps, true);
+  assert.equal(ov.overlapCount, 3);
+  const byPath = Object.fromEntries(ov.files.map((f) => [f.file, f]));
+  assert.equal(byPath["src/removed.js"].severity, "path_conflict");
+  assert.equal(byPath["src/app.js"].severity, "line_overlap");
+  assert.ok(byPath["src/app.js"].collidingRanges.some((r) => r.start === 11 && r.end === 12));
+  assert.equal(byPath["src/disjoint.js"].severity, "same_file");
+
+  // 4. Zero-Cargo SHA-256 Verified Fetcher (offline transport) & Doctor diagnostics
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), "tm-dist-v11-"));
+  try {
+    const payload = Buffer.from("fake-teammates-core-binary-v11");
+    const goodSha = crypto.createHash("sha256").update(payload).digest("hex");
+    const manifestPath = path.join(tmpDist, "checksums.json");
+    const cacheDir = path.join(tmpDist, "cache");
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        version: "11.0.0",
+        repo: "BebinTailan/teammates",
+        targets: {
+          "test-x64": { asset: "teammates-core-test-x64", sha256: goodSha, size: payload.length },
+        },
+      }),
+      "utf8"
+    );
+
+    // Tampered payload MUST be rejected before touching destination
+    const badRes = await fetchRustCore({
+      manifestPath,
+      cacheDir,
+      target: "test-x64",
+      transport: async () => Buffer.from("TAMPERED-BYTES-SAME-LEN-000000"),
+    });
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.status, "sha256_mismatch");
+
+    // Matching payload succeeds & writes atomically; second call hits verified cache
+    const okRes = await fetchRustCore({
+      manifestPath,
+      cacheDir,
+      target: "test-x64",
+      transport: async () => payload,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.status, "downloaded_verified");
+    assert.ok(fs.existsSync(okRes.path));
+
+    const hitRes = await fetchRustCore({
+      manifestPath,
+      cacheDir,
+      target: "test-x64",
+      transport: async () => {
+        throw new Error("Should not hit network on verified cache hit");
+      },
+    });
+    assert.equal(hitRes.ok, true);
+    assert.equal(hitRes.status, "cache_hit");
+
+    const doc = collectDoctorReport(ROOT);
+    assert.equal(doc.version, SERVER_VERSION);
+    assert.ok(["rust", "js"].includes(doc.rustCore.engine));
+    assert.ok(doc.playbooks.total >= 6);
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
   }
 });

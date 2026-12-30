@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "rust-perf-pass",
+  "title": "Rust & Event-Loop Perf Pass",
+  "description": "Débat Éco rapide sur les goulots de latence Rust/Node.js, allocations et benchmarks `npm run bench`.",
+  "execMode": "debate",
+  "tags": ["rust", "performance", "bench"],
+  "workers": [
+    {
+      "id": "lead",
+      "cluster": "gemini",
+      "handle": "@gemini-perf",
+      "name": "Gemini Perf Lead",
+      "role": "Architecte Performance",
+      "tier": "master"
+    },
+    {
+      "id": "rust",
+      "cluster": "chatgpt",
+      "handle": "@gpt-rust-perf",
+      "name": "GPT Rust Core",
+      "role": "Spécialiste Rust & Latence",
+      "task": "Identifie les allocations superflues, opérations O(n²) ou I/O synchrones dans rust-core/ et propose des gains mesurables."
+    },
+    {
+      "id": "node",
+      "cluster": "chatgpt",
+      "handle": "@gpt-node-perf",
+      "name": "GPT Node Runtime",
+      "role": "Spécialiste Event-Loop Node",
+      "task": "Repère les appels bloquants, polling excessif ou sérialisations coûteuses dans server/ et ui-src/."
+    }
+  ]
+}

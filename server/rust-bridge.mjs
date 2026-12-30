@@ -1,25 +1,55 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { IS_WIN, PLUGIN_ROOT, SERVER_VERSION, logErr } from "./constants.mjs";
+import { DEFAULT_CACHE_DIR, DEFAULT_MANIFEST_PATH, getTargetKey, loadChecksumsManifest, verifyBinaryAgainstManifest } from "../scripts/fetch-rust-core.mjs";
 
 const CORE_BIN_NAME = IS_WIN ? "teammates-core.exe" : "teammates-core";
 const CORE_BIN_CANDIDATES = [
-  process.env.TEAMMATES_CORE_BIN,
-  path.join(PLUGIN_ROOT, "bin", CORE_BIN_NAME),
-  path.join(PLUGIN_ROOT, "rust-core", "target", "release", CORE_BIN_NAME),
+  process.env.TEAMMATES_CORE_BIN ? { path: process.env.TEAMMATES_CORE_BIN, provenance: "env_override" } : null,
+  { path: path.join(PLUGIN_ROOT, "bin", CORE_BIN_NAME), provenance: "local" },
+  { path: path.join(PLUGIN_ROOT, "rust-core", "target", "release", CORE_BIN_NAME), provenance: "cargo" },
 ].filter(Boolean);
 
-function findRustBinary() {
-  for (const p of CORE_BIN_CANDIDATES) {
+function findRustBinaryInfo() {
+  const target = getTargetKey();
+  // 1. Local / env / cargo candidates (reject if manifest pins a different SHA-256)
+  for (const cand of CORE_BIN_CANDIDATES) {
     try {
-      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+      if (fs.existsSync(cand.path) && fs.statSync(cand.path).isFile()) {
+        const chk = verifyBinaryAgainstManifest(cand.path, { manifestPath: DEFAULT_MANIFEST_PATH, target });
+        if (chk.status === "mismatch" && cand.provenance === "local") {
+          logErr(`Rust core SHA-256 mismatch on ${cand.path} — falling back.`);
+          continue;
+        }
+        return { path: cand.path, provenance: cand.provenance, integrityStatus: chk.status };
+      }
     } catch {
       // ignore
     }
   }
-  return null;
+  // 2. Versioned verified release cache (strictly requires SHA-256 match against repo-pinned checksums.json)
+  const manifestInfo = loadChecksumsManifest(DEFAULT_MANIFEST_PATH);
+  if (manifestInfo.ok) {
+    const asset = manifestInfo.manifest.targets?.[target]?.asset;
+    if (asset) {
+      const cached = path.join(DEFAULT_CACHE_DIR, manifestInfo.manifest.version, target, asset);
+      if (fs.existsSync(cached)) {
+        const chk = verifyBinaryAgainstManifest(cached, { manifestPath: DEFAULT_MANIFEST_PATH, target });
+        if (chk.status === "verified") {
+          return { path: cached, provenance: "cache", integrityStatus: "verified" };
+        }
+        logErr(`Cached Rust core failed integrity check (${chk.status}) — skipping.`);
+      }
+    }
+  }
+  return { path: null, provenance: "js_fallback", integrityStatus: "missing" };
+}
+
+function findRustBinary() {
+  return findRustBinaryInfo().path;
 }
 
 // ---------- PURE-JS PARITY FALLBACKS ----------
@@ -360,7 +390,13 @@ class RustCoreBridge {
   }
 
   getTelemetry() {
-    return { ...this.telemetry };
+    const binInfo = findRustBinaryInfo();
+    return {
+      ...this.telemetry,
+      provenance: this.telemetry.engine === "rust" ? binInfo.provenance : "js_fallback",
+      integrityStatus: binInfo.integrityStatus,
+      binaryPath: binInfo.path,
+    };
   }
 
   shutdown() {

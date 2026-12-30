@@ -13,7 +13,7 @@ All efficiency numbers cited in the README come from **observed local runs** on 
 | **Rust** | `rustc 1.100.0` (`--release`, `lto = true`, `strip = true`) |
 | **Claude Code CLI** | `2.1.358` (VS Code extension native binary, `claude.ai` subscription) |
 | **OpenAI Codex CLI** | `0.180.0-alpha.5.1` (VS Code extension native binary, ChatGPT subscription) |
-| **Teammates** | `v10.3.0` (`rust-core` native sidecar enabled) |
+| **Teammates** | `v11.0.0` (`rust-core` native sidecar enabled) |
 
 ---
 
@@ -34,11 +34,14 @@ Unisolated CLI invocations load user-configured MCP servers, plugins, slash comm
 Run the included Node test suite and compare isolated vs default CLI usage on your machine:
 
 ```bash
-# Verify Rust + Node.js parity and engine latency
+# Verify Rust + Node.js parity and engine latency (27/27 tests)
 npm test
 
-# Measure Claude isolated overhead (uses your logged-in Claude CLI)
-node -e "const { spawnSync } = require('child_process'); const r = spawnSync('claude', ['-p', '--output-format', 'json', '--no-session-persistence', '--model', 'haiku', '--effort', 'low', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome', '--system-prompt', 'Concise teammate.'], { input: 'Reply strictly OK.', encoding: 'utf8' }); console.log(JSON.parse(r.stdout).usage);"
+# Run zero-token reproducible micro-benchmarks (BM25, Eco-Router, SHA-256 Cache, Workspace Scan)
+npm run bench
+
+# Inspect toolchain, Rust Core SHA-256 provenance, Worktrees & Playbooks
+npm run doctor
 ```
 
 ---
@@ -51,5 +54,5 @@ node -e "const { spawnSync } = require('child_process'); const r = spawnSync('cl
 | **Third-party Rust crates** | **0** | Pure `std`-only Rust (JSON, SHA-256, BM25, SimHash, scanner, router) |
 | **Stdio JSON-Lines IPC latency** | **0.05 – 0.62 ms** avg | Observed via `teammates_status` & `teammates_open` persistent sidecar |
 | **Rust unit tests** | **13 / 13** (`~0.04–0.07s`) | `cargo test --manifest-path rust-core/Cargo.toml` |
-| **Node/MCP integration tests** | **12 / 12** (`~4.6–10.2s`) | `node --test test/*.test.mjs` (includes live Git worktree lifecycle) |
+| **Node/MCP integration tests** | **14 / 14** (`~14–20s`) | `node --test test/*.test.mjs` (includes live Git worktree, journal crash-recovery, playbooks, overlap & SHA-256 fetcher tests) |
 | **JS fallback parity** | Automatic | Used transparently if `bin/teammates-core` is absent |
