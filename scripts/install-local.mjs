@@ -18,6 +18,9 @@ const COPY_ITEMS = [
   "hooks.json",
   "LICENSE",
   "README.md",
+  "BENCHMARKS.md",
+  "SECURITY.md",
+  "CONTRIBUTING.md",
   "CHANGELOG.md",
   "assets",
   "agents",
@@ -30,6 +33,16 @@ const COPY_ITEMS = [
 ];
 
 fs.mkdirSync(targetDir, { recursive: true });
+
+// On Windows, rename an actively-running teammates-core.exe sidecar before overwriting
+const activeBin = path.join(targetDir, "bin", process.platform === "win32" ? "teammates-core.exe" : "teammates-core");
+if (fs.existsSync(activeBin)) {
+  try {
+    fs.renameSync(activeBin, `${activeBin}.old`);
+  } catch {
+    // ignore if already unlocked or unmovable
+  }
+}
 
 for (const rel of COPY_ITEMS) {
   const src = path.join(root, rel);
