@@ -33,6 +33,7 @@ import {
 } from "./cli-runners.mjs";
 import {
   buildPriorBoardDigest,
+  cancelActiveWorker,
   createOrResumeSwarmRun,
   deactivateEdges,
   detectTaskDomains,
@@ -44,11 +45,12 @@ import {
   planDynamicRoster,
   pushRunEvent,
   rankClustersForDomain,
+  retrySingleWorker,
   setNodeStatus,
 } from "./orchestrator.mjs";
 import { probeLocalLlmServers } from "./local-llm.mjs";
 import { rustCore } from "./rust-bridge.mjs";
-import { applyWorktreeToRepo, discardWorktree } from "./worktree.mjs";
+import { applyWorktreeToRepo, discardWorktree, rollbackWorktreePatch, verifyWorktreeWithCommand } from "./worktree.mjs";
 import {
   CACHE_DIR,
   cloneDefaultMatrix,
@@ -229,16 +231,25 @@ export const TOOLS = [
             "reject_gate",
             "apply_worktree",
             "discard_worktree",
+            "verify_worktree",
+            "rollback_worktree",
+            "cancel_worker",
+            "retry_worker",
+            "diff_review",
             "probe_local_llm",
           ],
         },
         session_id: { type: "string" },
+        agent_id: { type: "string" },
         prompt: { type: "string" },
         context: { type: "string" },
         exec_mode: { type: "string", enum: ["auto", "swarm", "normal", "direct", "debate"] },
         steering_note: { type: "string" },
         switch_auto: { type: "boolean" },
         worktree_id: { type: "string" },
+        selected_files: { type: "array", items: { type: "string" } },
+        allow_script_edits: { type: "boolean" },
+        command: { type: "string" },
         endpoint: { type: "string" },
         format: { type: "string", enum: ["markdown", "json"] },
         enabled: { type: "boolean" },
@@ -490,14 +501,97 @@ export async function handleToolCall(name, args = {}) {
       };
     }
 
+    if (args.action === "cancel_worker" && args.agent_id) {
+      const res = cancelActiveWorker(sid, args.agent_id);
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: res.message }],
+        structuredContent: { ...uiState, setupMessage: res.message },
+      };
+    }
+
+    if (args.action === "retry_worker" && args.agent_id) {
+      void retrySingleWorker({ sessionId: sid, workerId: args.agent_id, project, cwd: args.cwd });
+      await new Promise((r) => setTimeout(r, 80));
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: `↻ Relance de ${args.agent_id} en cours…` }],
+        structuredContent: { ...uiState, setupMessage: `↻ Relance de ${args.agent_id}…` },
+      };
+    }
+
+    if (args.action === "diff_review") {
+      const reviewPrompt =
+        "Revue ciblée de mes modifications Git courantes (git diff). Liste uniquement les bugs réels, régressions, problèmes de sécurité ou de perf en citant les chemins de fichiers exacts (ex: `server/index.mjs`).";
+      void executeMultiSwarmMission({
+        project,
+        prompt: reviewPrompt,
+        cwd: args.cwd,
+        sessionId: sid,
+        resetBoard: false,
+        execModeOverride: "normal",
+        isBackground: true,
+      });
+      await new Promise((r) => setTimeout(r, 70));
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: "🔍 Revue 1-clic du git diff lancée." }],
+        structuredContent: { ...uiState, setupMessage: "🔍 Revue du git diff lancée…" },
+      };
+    }
+
+    if (args.action === "verify_worktree" && args.worktree_id) {
+      const liveRun = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
+      const wt = liveRun?.worktrees?.find((w) => w.id === args.worktree_id);
+      let msg = "Worktree introuvable.";
+      if (wt) {
+        // Security invariant: ONLY run the strictly user-configured project verification command
+        const cmd = String(project.verification?.command || "").trim();
+        const vRes = await verifyWorktreeWithCommand(wt, cmd, {
+          timeoutSec: project.verification?.timeoutSec || 90,
+          allowScriptEdits: Boolean(args.allow_script_edits),
+        });
+        wt.verification = vRes;
+        saveLiveRun(liveRun);
+        msg = `Vérification ${wt.workerHandle} : ${vRes.status}${vRes.durationMs ? ` (${(vRes.durationMs / 1000).toFixed(1)}s)` : ""}`;
+      }
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: msg }],
+        structuredContent: { ...uiState, setupMessage: msg },
+      };
+    }
+
+    if (args.action === "rollback_worktree" && args.worktree_id) {
+      const liveRun = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
+      const wt = liveRun?.worktrees?.find((w) => w.id === args.worktree_id);
+      let msg = "Worktree introuvable.";
+      if (wt) {
+        const r = rollbackWorktreePatch(wt);
+        if (r.ok) {
+          wt.status = "rolled_back";
+          delete wt.rollbackPatch;
+        }
+        msg = r.message;
+        saveLiveRun(liveRun);
+      }
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: msg }],
+        structuredContent: { ...uiState, setupMessage: msg },
+      };
+    }
+
     if (args.action === "apply_worktree" || args.action === "discard_worktree") {
       const liveRun = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
       const wt = liveRun?.worktrees?.find((w) => w.id === args.worktree_id);
       let msg = "Worktree introuvable.";
       if (wt) {
         if (args.action === "apply_worktree") {
-          const r = applyWorktreeToRepo(wt);
+          const r = applyWorktreeToRepo(wt, args.selected_files || null);
           wt.status = r.ok ? "applied" : "error";
+          if (r.ok && r.rollbackPatch) wt.rollbackPatch = r.rollbackPatch;
+          if (r.ok && r.appliedFiles) wt.appliedFiles = r.appliedFiles;
           msg = r.message;
         } else {
           discardWorktree(wt);

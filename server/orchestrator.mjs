@@ -14,7 +14,7 @@ import {
 import { buildRoleHeader, getCliDiscovery, resolveTierModel, runSingleCli } from "./cli-runners.mjs";
 import { extractCrispSummary, summarizeWithLocalLlm } from "./local-llm.mjs";
 import { rustCore } from "./rust-bridge.mjs";
-import { applyWorktreeToRepo, captureWorktreeDiff, createIsolatedWorktree, discardWorktree, isGitRepo } from "./worktree.mjs";
+import { applyWorktreeToRepo, captureWorktreeDiff, createIsolatedWorktree, discardWorktree, isGitRepo, rollbackWorktreePatch, verifyWorktreeWithCommand } from "./worktree.mjs";
 import {
   acquireSessionLease,
   CACHE_DIR,
@@ -33,6 +33,166 @@ import {
   saveLiveRun,
   updateSkillRating,
 } from "./store.mjs";
+
+// Central active worker registry: `${sessionId}::${workerId}` -> { controller, attemptId, runId, startedAt }
+const activeWorkers = new Map();
+
+function hasActiveWorkersInSession(sid, excludeWorkerId = null) {
+  const prefix = `${sid}::`;
+  for (const [k] of activeWorkers.entries()) {
+    if (k.startsWith(prefix) && (!excludeWorkerId || k !== `${prefix}${excludeWorkerId}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function cancelActiveWorker(sessionId, workerId) {
+  const sid = sanitizeSessionId(sessionId);
+  if (!sid || !workerId) return { ok: false, message: "Paramètres invalides." };
+  const key = `${sid}::${workerId}`;
+  const entry = activeWorkers.get(key);
+  if (entry) {
+    try {
+      entry.controller.abort();
+    } catch {
+      // idempotent
+    }
+    activeWorkers.delete(key);
+  }
+  const run = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
+  if (run?.nodeStates?.[workerId]) {
+    run.nodeStates[workerId] = {
+      ...run.nodeStates[workerId],
+      status: "cancelled",
+      taskLabel: "⏹ Annulé",
+    };
+    delete run.nodeStates[workerId].liveActivity;
+    delete run.nodeStates[workerId].livePreview;
+    delete run.nodeStates[workerId].liveThought;
+    delete run.nodeStates[workerId].startedAt;
+    saveLiveRun(run);
+  }
+  return { ok: true, wasRunning: Boolean(entry), message: entry ? `⏹ ${workerId} interrompu proprement.` : `Statut de ${workerId} marqué annulé.` };
+}
+
+export async function retrySingleWorker({ sessionId, workerId, project, cwd }) {
+  const sid = sanitizeSessionId(sessionId);
+  if (!sid || !workerId) return { ok: false, message: "Session ou worker manquant." };
+  // Ensure any previous attempt is cleanly aborted first
+  cancelActiveWorker(sid, workerId);
+  const realCodex = getCliDiscovery().resolvedDefaults.chatgpt.master;
+  const run = loadLiveRun(sid, realCodex);
+  if (!run) return { ok: false, message: "Session introuvable." };
+  const worker = run.roster?.find((w) => w.id === workerId);
+  if (!worker || worker.cluster === "gemini") {
+    return { ok: false, message: "Seuls les workers ChatGPT / Claude peuvent être relancés individuellement." };
+  }
+
+  const store = loadStore();
+  const effectiveCwd = cwd || (project?.path && fs.existsSync(project.path) ? project.path : undefined);
+  const taskPrompt = run.nodeStates?.[workerId]?.lastPrompt || run.prompt || "Poursuis ta tâche assignée.";
+  const priorCtx = buildPriorBoardDigest(run);
+  const tier = worker.isMaster ? "master" : "worker";
+  const tierCfg = resolveTierModel(worker.cluster, tier, project, worker, store);
+  const attemptId = crypto.randomUUID().slice(0, 8);
+  const controller = new AbortController();
+  const regKey = `${sid}::${worker.id}`;
+  activeWorkers.set(regKey, { controller, attemptId, runId: run.runId, startedAt: Date.now() });
+
+  run.status = "running";
+  run.nodeStates[worker.id] = {
+    ...(run.nodeStates[worker.id] || {}),
+    status: "working",
+    attemptId,
+    lastPrompt: taskPrompt,
+    taskLabel: `↻ Retry · ${tierCfg.badge}`,
+  };
+  saveLiveRun(run);
+
+  const sink = createNodeStreamSink(run, worker.id, `↻ Retry · ${tierCfg.badge}`, attemptId);
+  let activeWt = null;
+  if (project.worktreeMode && project.allowWrite && !worker.isJudge && isGitRepo(effectiveCwd)) {
+    activeWt = createIsolatedWorktree(effectiveCwd, worker.handle);
+  }
+  try {
+    const res = await runSingleCli(worker.cluster, {
+      prompt: taskPrompt,
+      context: priorCtx,
+      roleHeader: buildRoleHeader(worker.cluster, project, worker),
+      cwd: activeWt ? activeWt.wtPath : effectiveCwd,
+      model: tierCfg.model,
+      effort: tierCfg.effort,
+      allowTools: project.allowReadTools && !worker.isJudge,
+      allowWrite: Boolean(project.allowWrite && !worker.isJudge),
+      cacheEnabled: false, // Explicit retry bypasses cache!
+      bypassCache: true,
+      onStreamEvent: (ev) => sink.onEvent(ev),
+      signal: controller.signal,
+      timeoutSec: DEFAULT_TIMEOUT_SEC,
+    });
+    const isCurrent = activeWorkers.get(regKey)?.attemptId === attemptId;
+    if (isCurrent) activeWorkers.delete(regKey);
+    if (!isCurrent) return { ok: false, message: "Tentative remplacée." };
+
+    if (res.ok) {
+      setNodeStatus(run, worker.id, "done", { taskLabel: tierCfg.badge, attemptId });
+      pushRunEvent(run, {
+        phase: "done",
+        from: worker.id,
+        to: run.roster?.[0]?.id || worker.id,
+        kind: "deliverable",
+        title: `↻ Retry réussi · ${worker.handle} [${tierCfg.badge}]`,
+        content: res.text,
+        elapsedMs: res.elapsedMs,
+        usage: res.usage,
+      });
+      if (!hasActiveWorkersInSession(sid)) {
+        run.status = "completed";
+        run.phase = "done";
+      }
+      saveLiveRun(run);
+      return { ok: true, message: `↻ ${worker.handle} relancé et terminé avec succès.` };
+    }
+    setNodeStatus(run, worker.id, res.cancelled ? "cancelled" : "error", { taskLabel: res.cancelled ? "⏹ Annulé" : "Erreur Retry", attemptId });
+    if (!hasActiveWorkersInSession(sid)) {
+      run.status = "completed";
+    }
+    saveLiveRun(run);
+    return { ok: false, message: res.error || "Échec du retry." };
+  } finally {
+    sink.finish();
+    if (activeWorkers.get(regKey)?.attemptId === attemptId) activeWorkers.delete(regKey);
+    if (activeWt) {
+      const diffInfo = captureWorktreeDiff(activeWt);
+      if (diffInfo.hasChanges) {
+        let verifyRes = null;
+        if (project.verification?.enabled && project.verification?.command) {
+          verifyRes = await verifyWorktreeWithCommand(activeWt, project.verification.command, {
+            timeoutSec: project.verification.timeoutSec || 90,
+            allowScriptEdits: false,
+          });
+        }
+        run.worktrees = Array.isArray(run.worktrees) ? run.worktrees : [];
+        run.worktrees.push({
+          ...activeWt,
+          attemptId,
+          status: "ready",
+          stat: diffInfo.stat,
+          files: diffInfo.files,
+          touchedScripts: diffInfo.touchedScripts,
+          patch: diffInfo.patch,
+          fullPatchLength: diffInfo.fullPatchLength,
+          snapshotHash: diffInfo.snapshotHash,
+          verification: verifyRes,
+        });
+        saveLiveRun(run);
+      } else {
+        discardWorktree(activeWt);
+      }
+    }
+  }
+}
 
 export function parseExplicitCounts(promptText) {
   const wordToNum = { un: 1, une: 1, one: 1, deux: 2, two: 2, trois: 3, three: 3, quatre: 4, four: 4, cinq: 5, five: 5, six: 6, sept: 7, huit: 8 };
@@ -349,7 +509,7 @@ async function runPool(items, concurrency, workerFn) {
  * Publishes first event immediately, throttles subsequent disk flushes (~250ms),
  * caps preview to last 1,800 chars, and redacts any secrets before touching UI state.
  */
-export function createNodeStreamSink(run, nodeId, baseLabel = "") {
+export function createNodeStreamSink(run, nodeId, baseLabel = "", attemptId = null) {
   let preview = "";
   let thought = "";
   let activity = baseLabel;
@@ -360,6 +520,7 @@ export function createNodeStreamSink(run, nodeId, baseLabel = "") {
 
   const flush = () => {
     if (closed || !run.nodeStates?.[nodeId]) return;
+    if (attemptId && run.nodeStates[nodeId].attemptId && run.nodeStates[nodeId].attemptId !== attemptId) return;
     lastFlush = Date.now();
     if (timer) {
       clearTimeout(timer);
@@ -1303,8 +1464,13 @@ export async function executeMultiSwarmMission({
           }
         }
 
-        setNodeStatus(run, subAgent.id, "working", { taskLabel: `${tierCfg.badge} · ${subAgent.role}` });
-        const streamSink = createNodeStreamSink(run, subAgent.id, `${tierCfg.badge}…`);
+        const attemptId = crypto.randomUUID().slice(0, 8);
+        const controller = new AbortController();
+        const regKey = `${sidLock}::${subAgent.id}`;
+        activeWorkers.set(regKey, { controller, attemptId, runId: run.runId, startedAt: Date.now() });
+
+        setNodeStatus(run, subAgent.id, "working", { taskLabel: `${tierCfg.badge} · ${subAgent.role}`, attemptId, lastPrompt: taskPrompt });
+        const streamSink = createNodeStreamSink(run, subAgent.id, `${tierCfg.badge}…`, attemptId);
         // Optional Isolated Git Worktree when worktreeMode + allowWrite are enabled on a Git repo
         let activeWt = null;
         if (project.worktreeMode && project.allowWrite && !subAgent.isJudge && isGitRepo(effectiveCwd)) {
@@ -1325,21 +1491,34 @@ export async function executeMultiSwarmMission({
             cacheEnabled: project.eco?.cacheEnabled !== false,
             cacheTtlSecs: project.eco?.cacheTtlSecs || 1800,
             onStreamEvent: (ev) => streamSink.onEvent(ev),
+            signal: controller.signal,
             timeoutSec,
           });
         } finally {
           streamSink.finish();
+          if (activeWorkers.get(regKey)?.attemptId === attemptId) activeWorkers.delete(regKey);
           if (activeWt) {
             const diffInfo = captureWorktreeDiff(activeWt);
             if (diffInfo.hasChanges) {
+              let verifyRes = null;
+              if (project.verification?.enabled && project.verification?.command) {
+                verifyRes = await verifyWorktreeWithCommand(activeWt, project.verification.command, {
+                  timeoutSec: project.verification.timeoutSec || 90,
+                  allowScriptEdits: false,
+                });
+              }
               run.worktrees = Array.isArray(run.worktrees) ? run.worktrees : [];
               run.worktrees.push({
                 ...activeWt,
+                attemptId,
                 status: "ready",
                 stat: diffInfo.stat,
                 files: diffInfo.files,
+                touchedScripts: diffInfo.touchedScripts,
                 patch: diffInfo.patch,
                 fullPatchLength: diffInfo.fullPatchLength,
+                snapshotHash: diffInfo.snapshotHash,
+                verification: verifyRes,
               });
               saveLiveRun(run);
             } else {
@@ -1352,9 +1531,12 @@ export async function executeMultiSwarmMission({
           : res.modelFallbackFrom
             ? `${tierCfg.badge} (repli ${res.modelFallbackFrom})`
             : tierCfg.badge;
-        setNodeStatus(run, subAgent.id, res.ok ? "waiting" : res.errorKind === "quota" ? "relayed" : "error", {
-          taskLabel: res.ok ? res.tierBadge : "Relais activé",
-        });
+        setNodeStatus(
+          run,
+          subAgent.id,
+          res.ok ? "waiting" : res.cancelled ? "cancelled" : res.errorKind === "quota" ? "relayed" : "error",
+          { taskLabel: res.ok ? res.tierBadge : res.cancelled ? "⏹ Annulé" : "Relais activé", attemptId }
+        );
       }
 
       if (!res.ok && allowRelayHandoff && project.failover && ["quota", "quota_cooldown", "timeout"].includes(res.errorKind)) {

@@ -796,14 +796,29 @@ html, body {
   font-size: 11.5px;
 }
 .wt-patch {
-  max-height: 110px;
+  max-height: 170px;
   overflow: auto;
   padding: 6px 8px;
   border-radius: 8px;
   background: var(--code-bg);
-  font: 10.5px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  white-space: pre;
+  font: 10.5px/1.42 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
+.diff-ln { display: block; white-space: pre; padding: 0 4px; border-radius: 3px; }
+.diff-ln.add { background: rgba(48, 209, 88, 0.14); color: var(--green); }
+.diff-ln.del { background: rgba(255, 69, 58, 0.14); color: var(--red); }
+.diff-ln.hunk { color: var(--blue); font-weight: 600; margin-top: 3px; }
+.file-chip-link {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.v-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; }
+.v-badge.PASS { background: var(--green-tint); color: var(--green); }
+.v-badge.FAIL, .v-badge.TIMEOUT, .v-badge.INFRA_ERROR { background: var(--red-tint); color: var(--red); }
+.v-badge.WARN_SCRIPT_EDITED { background: var(--amber-tint); color: var(--amber); }
 `;
 
 const html = `<!doctype html>

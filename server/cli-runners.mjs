@@ -50,9 +50,12 @@ export function buildSubscriptionEnv() {
   return env;
 }
 
-export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, onLine = null } = {}) {
+export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, onLine = null, signal = null } = {}) {
   return new Promise((resolve) => {
     const start = Date.now();
+    if (signal?.aborted) {
+      return resolve({ ok: false, code: -1, stdout: "", stderr: "Cancelled before start", elapsedMs: 0, timedOut: false, cancelled: true });
+    }
     const isCmdShim = IS_WIN && /\.(cmd|bat)$/i.test(binPath);
     const command = isCmdShim ? process.env.ComSpec || "cmd.exe" : binPath;
     const finalArgs = isCmdShim ? ["/d", "/s", "/c", binPath, ...args] : args;
@@ -67,15 +70,28 @@ export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let cancelled = false;
+    let settled = false;
     let lineBuf = "";
     const decoder = new StringDecoder("utf8");
 
+    let killSent = false;
+    let forceFinishTimer = null;
     const killTree = () => {
+      if (killSent) return;
+      killSent = true;
       try {
         if (IS_WIN && child.pid) {
-          spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 2000 });
+          spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 2500 });
         } else {
           child.kill("SIGTERM");
+          setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // ignore
+            }
+          }, 1500);
         }
       } catch {
         try {
@@ -84,6 +100,38 @@ export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_
           // ignore
         }
       }
+      // Guarantee settlement even if a detached descendant keeps stdio pipes open on Windows
+      forceFinishTimer = setTimeout(() => {
+        finalize({
+          ok: false,
+          code: -1,
+          stdout,
+          stderr: `${stderr}\nProcess terminated (stdio cleanup deadline)`.trim(),
+          elapsedMs: Date.now() - start,
+          timedOut,
+          cancelled,
+        });
+      }, 3000);
+      forceFinishTimer.unref?.();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      cancelled = true;
+      killTree();
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    }
+
+    const finalize = (payload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (forceFinishTimer) clearTimeout(forceFinishTimer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve(payload);
     };
 
     const timer = setTimeout(() => {
@@ -94,7 +142,7 @@ export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_
     child.stdout.on("data", (chunk) => {
       const text = decoder.write(chunk);
       stdout += text;
-      if (onLine) {
+      if (onLine && !cancelled) {
         lineBuf += text;
         let idx;
         while ((idx = lineBuf.indexOf("\n")) !== -1) {
@@ -120,38 +168,38 @@ export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_
     });
 
     child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({
+      finalize({
         ok: false,
         code: -1,
         stdout,
         stderr: `${stderr}\n${err.message}`.trim(),
         elapsedMs: Date.now() - start,
         timedOut,
+        cancelled,
       });
     });
 
     child.on("close", (code) => {
-      clearTimeout(timer);
       const tail = decoder.end();
       if (tail) {
         stdout += tail;
         lineBuf += tail;
       }
-      if (onLine && lineBuf.trim()) {
+      if (onLine && !cancelled && lineBuf.trim()) {
         try {
           onLine(lineBuf.replace(/\r$/, ""));
         } catch {
           // ignore
         }
       }
-      resolve({
-        ok: !timedOut && code === 0,
+      finalize({
+        ok: !timedOut && !cancelled && code === 0,
         code: code ?? -1,
         stdout,
         stderr,
         elapsedMs: Date.now() - start,
         timedOut,
+        cancelled,
       });
     });
 
@@ -430,6 +478,7 @@ export async function askClaude({
   allowWrite = false,
   timeoutSec = DEFAULT_TIMEOUT_SEC,
   onStreamEvent = null,
+  signal = null,
   _retriedDefault = false,
 }) {
   const bin = resolveBinary("claude");
@@ -500,7 +549,10 @@ export async function askClaude({
 
   try {
     if (onStreamEvent) onStreamEvent({ kind: "phase", label: "Connexion Claude…" });
-    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec, onLine: handleLine });
+    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec, onLine: handleLine, signal });
+    if (res.cancelled) {
+      return { ok: false, provider: "claude", cancelled: true, errorKind: "cancelled", elapsedMs: res.elapsedMs, error: "Exécution annulée par l'utilisateur." };
+    }
 
     const rawOut = res.stdout.trim();
     let answer = streamedText || rawOut;
@@ -610,6 +662,7 @@ export async function askChatGPT({
   allowWrite = false,
   timeoutSec = DEFAULT_TIMEOUT_SEC,
   onStreamEvent = null,
+  signal = null,
   _retriedDefault = false,
 }) {
   const bin = resolveBinary("codex");
@@ -705,7 +758,10 @@ export async function askChatGPT({
 
   try {
     if (onStreamEvent) onStreamEvent({ kind: "phase", label: "Connexion Codex…" });
-    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec, onLine: handleCodexLine });
+    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec, onLine: handleCodexLine, signal });
+    if (res.cancelled) {
+      return { ok: false, provider: "chatgpt", cancelled: true, errorKind: "cancelled", elapsedMs: res.elapsedMs, error: "Exécution annulée par l'utilisateur." };
+    }
 
     let answer = "";
     try {

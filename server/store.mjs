@@ -20,6 +20,7 @@ import {
   VALID_EXEC_MODES,
   VALID_LOAD_STRATEGIES,
   VALID_MODES,
+  VERIFICATION_DEFAULTS,
   logErr,
   resolveDataDir,
 } from "./constants.mjs";
@@ -134,6 +135,17 @@ export function sanitizeLocalLlmConfig(raw, fallback = LOCAL_LLM_DEFAULTS) {
   };
 }
 
+export function sanitizeVerificationConfig(raw, fallback = VERIFICATION_DEFAULTS) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const base = fallback || VERIFICATION_DEFAULTS;
+  const toRaw = Number(src.timeoutSec ?? base.timeoutSec ?? 90);
+  return {
+    enabled: typeof src.enabled === "boolean" ? src.enabled : (base.enabled ?? false),
+    command: String(src.command ?? base.command ?? "").trim().slice(0, 180),
+    timeoutSec: Number.isFinite(toRaw) ? Math.max(10, Math.min(300, Math.round(toRaw))) : 90,
+  };
+}
+
 export function defaultProject(name = "Global", projectPath = "") {
   return {
     id: crypto.randomUUID(),
@@ -171,6 +183,7 @@ export function defaultProject(name = "Global", projectPath = "") {
     claudeLite: { ...CLAUDE_LITE_DEFAULTS },
     eco: { ...ECO_DEFAULTS },
     localLlm: { ...LOCAL_LLM_DEFAULTS },
+    verification: { ...VERIFICATION_DEFAULTS },
     failover: true,
     failoverOrder: ["chatgpt", "gemini", "claude"],
     crossReview: true,
@@ -295,6 +308,7 @@ export function sanitizeProject(proj, existing = null) {
     claudeLite,
     eco: sanitizeEcoConfig(proj.eco, base.eco),
     localLlm: sanitizeLocalLlmConfig(proj.localLlm, base.localLlm),
+    verification: sanitizeVerificationConfig(proj.verification, base.verification),
     failover: typeof proj.failover === "boolean" ? proj.failover : (base.failover ?? true),
     failoverOrder,
     crossReview: typeof proj.crossReview === "boolean" ? proj.crossReview : (base.crossReview ?? true),
