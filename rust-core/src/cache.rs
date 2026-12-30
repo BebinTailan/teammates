@@ -2,11 +2,12 @@
 
 use crate::json::{self, JsonValue};
 use crate::sha256::sha256_hex;
+use crate::simhash::{hamming_distance, jaccard_similarity, polarity_and_constraints_compatible, simhash64};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const CACHE_SCHEMA_VERSION: &str = "v10-cache-1";
+const CACHE_SCHEMA_VERSION: &str = "v10-cache-2";
 const MAX_CACHE_ENTRIES: usize = 250;
 
 fn now_secs() -> u64 {
@@ -103,6 +104,7 @@ pub fn cache_put(
     actual_model: &str,
     total_tokens: u64,
     ttl_secs: u64,
+    meta: Option<(&str, &str, &str)>, // (provider, workspace_fp, prompt)
 ) -> bool {
     if text.trim().is_empty() || ttl_secs == 0 {
         return false;
@@ -111,9 +113,16 @@ pub fn cache_put(
         return false;
     }
     let now = now_secs();
+    let (provider, ws_fp, prompt_raw) = meta.unwrap_or(("", "", ""));
+    let sh_hex = format!("{:016x}", simhash64(prompt_raw));
+    let prompt_snippet: String = prompt_raw.chars().take(600).collect();
     let entry = json::obj(vec![
         ("schema", JsonValue::String(CACHE_SCHEMA_VERSION.to_string())),
         ("key", JsonValue::String(key.to_string())),
+        ("provider", JsonValue::String(provider.to_string())),
+        ("workspaceFp", JsonValue::String(ws_fp.to_string())),
+        ("simhash", JsonValue::String(sh_hex)),
+        ("prompt", JsonValue::String(prompt_snippet)),
         ("text", JsonValue::String(text.to_string())),
         ("actualModel", JsonValue::String(actual_model.to_string())),
         ("totalTokens", JsonValue::Number(total_tokens as f64)),
@@ -128,6 +137,94 @@ pub fn cache_put(
         prune_lru(cache_dir);
     }
     ok
+}
+
+#[derive(Debug, Clone)]
+pub struct SimilarHit {
+    pub key: String,
+    pub similarity_pct: u32,
+    pub hamming: u32,
+    pub actual_model: String,
+    pub saved_tokens: u64,
+    pub prompt_preview: String,
+}
+
+/// Shadow/advisory SimHash search: strictly partitioned by provider + workspaceFp,
+/// guarded by Hamming <= 5, Jaccard >= 0.80, and polarity/constraint compatibility.
+pub fn cache_find_similar(
+    cache_dir: &Path,
+    provider: &str,
+    workspace_fp: &str,
+    prompt: &str,
+) -> Option<SimilarHit> {
+    let entries = fs::read_dir(cache_dir).ok()?;
+    let now = now_secs();
+    let query_sh = simhash64(prompt);
+    if query_sh == 0 {
+        return None;
+    }
+
+    let mut best: Option<SimilarHit> = None;
+    let mut scanned = 0usize;
+
+    for e in entries.flatten() {
+        if scanned >= 256 {
+            break;
+        }
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        scanned += 1;
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(v) = json::parse(&raw) else {
+            continue;
+        };
+        if v.get("expiresAt").and_then(|x| x.as_u64()).unwrap_or(0) <= now {
+            continue;
+        }
+        if v.get("provider").and_then(|x| x.as_str()).unwrap_or("") != provider {
+            continue;
+        }
+        if !workspace_fp.is_empty()
+            && v.get("workspaceFp").and_then(|x| x.as_str()).unwrap_or("") != workspace_fp
+        {
+            continue;
+        }
+        let stored_prompt = v.get("prompt").and_then(|x| x.as_str()).unwrap_or("");
+        if stored_prompt.is_empty() {
+            continue;
+        }
+        let sh_str = v.get("simhash").and_then(|x| x.as_str()).unwrap_or("");
+        let Ok(stored_sh) = u64::from_str_radix(sh_str, 16) else {
+            continue;
+        };
+        let dist = hamming_distance(query_sh, stored_sh);
+        if dist > 6 {
+            continue;
+        }
+        let jacc = jaccard_similarity(prompt, stored_prompt);
+        if jacc < 0.78 {
+            continue;
+        }
+        if !polarity_and_constraints_compatible(prompt, stored_prompt) {
+            continue;
+        }
+        let sim_pct = ((jacc * 100.0).round() as u32).min(99);
+        if best.as_ref().map(|b| sim_pct > b.similarity_pct).unwrap_or(true) {
+            best = Some(SimilarHit {
+                key: v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                similarity_pct: sim_pct,
+                hamming: dist,
+                actual_model: v.get("actualModel").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                saved_tokens: v.get("totalTokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                prompt_preview: stored_prompt.chars().take(90).collect(),
+            });
+        }
+    }
+    best
 }
 
 pub fn cache_clear(cache_dir: &Path) -> usize {
@@ -225,7 +322,7 @@ mod tests {
         let key2 = compute_cache_key("chatgpt", "gpt-6.3-astra", "medium", "role", "hello world", "ctx1", "fp1");
         assert_eq!(key, key2);
 
-        assert!(cache_put(&dir, &key, "Cached answer", "gpt-6.3-astra", 1200, 300));
+        assert!(cache_put(&dir, &key, "Cached answer", "gpt-6.3-astra", 1200, 300, Some(("chatgpt", "fp1", "hello world"))));
         let hit = cache_get(&dir, &key).expect("expected cache hit");
         assert_eq!(hit.text, "Cached answer");
         assert_eq!(hit.saved_tokens, 1200);

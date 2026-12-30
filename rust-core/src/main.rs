@@ -7,6 +7,7 @@ mod json;
 mod router;
 mod scanner;
 mod sha256;
+mod simhash;
 mod tokenizer;
 
 use crate::compressor::ContextSection;
@@ -16,7 +17,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::time::Instant;
 
-const CORE_VERSION: &str = "10.0.0";
+const CORE_VERSION: &str = "10.1.0";
 
 fn handle_command(cmd: &str, params: &JsonValue) -> Result<JsonValue, String> {
     let t0 = Instant::now();
@@ -142,10 +143,64 @@ fn handle_command(cmd: &str, params: &JsonValue) -> Result<JsonValue, String> {
             let model = params.get("actualModel").and_then(|v| v.as_str()).unwrap_or("");
             let total_tokens = params.get("totalTokens").and_then(|v| v.as_u64()).unwrap_or(0);
             let ttl_secs = params.get("ttlSecs").and_then(|v| v.as_u64()).unwrap_or(1800);
+            let provider = params.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+            let ws_fp = params.get("workspaceFp").and_then(|v| v.as_str()).unwrap_or("");
+            let prompt = params.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
             let stored = !dir.is_empty()
                 && !key.is_empty()
-                && cache::cache_put(Path::new(dir), key, text, model, total_tokens, ttl_secs);
+                && cache::cache_put(
+                    Path::new(dir),
+                    key,
+                    text,
+                    model,
+                    total_tokens,
+                    ttl_secs,
+                    Some((provider, ws_fp, prompt)),
+                );
             Ok(obj(vec![("stored", JsonValue::Bool(stored))]))
+        }
+
+        "cache_find_similar" => {
+            let dir = params.get("cacheDir").and_then(|v| v.as_str()).unwrap_or("");
+            let provider = params.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+            let ws_fp = params.get("workspaceFp").and_then(|v| v.as_str()).unwrap_or("");
+            let prompt = params.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+            if dir.is_empty() || prompt.is_empty() {
+                return Ok(obj(vec![("found", JsonValue::Bool(false))]));
+            }
+            match cache::cache_find_similar(Path::new(dir), provider, ws_fp, prompt) {
+                Some(hit) => Ok(obj(vec![
+                    ("found", JsonValue::Bool(true)),
+                    ("key", JsonValue::String(hit.key)),
+                    ("similarityPct", JsonValue::Number(hit.similarity_pct as f64)),
+                    ("hamming", JsonValue::Number(hit.hamming as f64)),
+                    ("actualModel", JsonValue::String(hit.actual_model)),
+                    ("savedTokens", JsonValue::Number(hit.saved_tokens as f64)),
+                    ("promptPreview", JsonValue::String(hit.prompt_preview)),
+                ])),
+                None => Ok(obj(vec![("found", JsonValue::Bool(false))])),
+            }
+        }
+
+        "simhash" => {
+            let a = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let b = params.get("other").and_then(|v| v.as_str()).unwrap_or("");
+            let ha = simhash::simhash64(a);
+            if b.is_empty() {
+                Ok(obj(vec![("simhash", JsonValue::String(format!("{:016x}", ha)))]))
+            } else {
+                let hb = simhash::simhash64(b);
+                let dist = simhash::hamming_distance(ha, hb);
+                let jacc = simhash::jaccard_similarity(a, b);
+                let safe = simhash::polarity_and_constraints_compatible(a, b);
+                Ok(obj(vec![
+                    ("simhashA", JsonValue::String(format!("{:016x}", ha))),
+                    ("simhashB", JsonValue::String(format!("{:016x}", hb))),
+                    ("hamming", JsonValue::Number(dist as f64)),
+                    ("jaccard", JsonValue::Number((jacc * 1000.0).round() / 1000.0)),
+                    ("polaritySafe", JsonValue::Bool(safe)),
+                ]))
+            }
         }
 
         "cache_clear" => {

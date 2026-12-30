@@ -280,19 +280,36 @@ pub fn pack_context(
 
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Greedy selection with novelty penalty to avoid redundant near-duplicate chunks
+    // Greedy selection with:
+    // 1) Reserved budget pass for priority==2 pinned/critical sections (git diffs, ADRs)
+    // 2) BM25 relevance x novelty pass for remaining budget
     let mut selected_indices: Vec<usize> = Vec::new();
+    let mut selected_set: HashSet<usize> = HashSet::new();
     let mut covered_terms: HashSet<String> = HashSet::new();
     let mut used_tokens = 0usize;
 
+    let pinned_budget_cap = ((effective_budget as f64) * 0.65).max(200.0) as usize;
     for (idx, _base_score) in &scored {
         let c = &chunks[*idx];
-        if used_tokens + c.tokens > effective_budget {
-            // If pinned and nothing selected yet, truncate cleanly to budget
-            if c.priority >= 2 && selected_indices.is_empty() && effective_budget > 40 {
-                selected_indices.push(*idx);
-                break;
+        if c.priority < 2 {
+            continue;
+        }
+        if used_tokens + c.tokens <= pinned_budget_cap || selected_indices.is_empty() {
+            selected_indices.push(*idx);
+            selected_set.insert(*idx);
+            used_tokens = used_tokens.saturating_add(c.tokens);
+            for t in &c.term_set {
+                covered_terms.insert(t.clone());
             }
+        }
+    }
+
+    for (idx, _base_score) in &scored {
+        if selected_set.contains(idx) {
+            continue;
+        }
+        let c = &chunks[*idx];
+        if used_tokens + c.tokens > effective_budget {
             continue;
         }
         // Check overlap novelty for non-pinned chunks in balanced/aggressive mode
@@ -306,6 +323,7 @@ pub fn pack_context(
             }
         }
         selected_indices.push(*idx);
+        selected_set.insert(*idx);
         used_tokens += c.tokens;
         for t in &c.term_set {
             covered_terms.insert(t.clone());
