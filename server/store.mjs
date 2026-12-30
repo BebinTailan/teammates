@@ -295,6 +295,8 @@ export function defaultSavingsLedger() {
     tokensSavedByCompression: 0,
     tokensSavedByCache: 0,
     tokensSavedByClaudeLite: 0,
+    tokensSavedByCliIsolation: 0,
+    tokensSavedByPromptCache: 0,
     cacheHits: 0,
     cacheMisses: 0,
     claudeDowngrades: 0,
@@ -311,7 +313,9 @@ export function normalizeSavingsLedger(raw) {
   const comp = Number(raw.tokensSavedByCompression) || 0;
   const cache = Number(raw.tokensSavedByCache) || 0;
   const lite = Number(raw.tokensSavedByClaudeLite) || 0;
-  const totalSaved = comp + cache + lite;
+  const iso = Number(raw.tokensSavedByCliIsolation) || 0;
+  const pcache = Number(raw.tokensSavedByPromptCache) || 0;
+  const totalSaved = comp + cache + lite + iso + Math.round(pcache * 0.9);
   // Conservative blended API equivalent (~$6 / 1M tokens across frontier models)
   const usd = Math.round((totalSaved / 1_000_000) * 6.0 * 1000) / 1000;
   const cal = Number(raw.tokenCalibration);
@@ -319,6 +323,8 @@ export function normalizeSavingsLedger(raw) {
     tokensSavedByCompression: comp,
     tokensSavedByCache: cache,
     tokensSavedByClaudeLite: lite,
+    tokensSavedByCliIsolation: iso,
+    tokensSavedByPromptCache: pcache,
     cacheHits: Number(raw.cacheHits) || 0,
     cacheMisses: Number(raw.cacheMisses) || 0,
     claudeDowngrades: Number(raw.claudeDowngrades) || 0,
@@ -528,6 +534,8 @@ export function recordSavings(delta = {}) {
   s.tokensSavedByCompression += Number(delta.compressionTokens) || 0;
   s.tokensSavedByCache += Number(delta.cacheTokens) || 0;
   s.tokensSavedByClaudeLite += Number(delta.claudeLiteTokens) || 0;
+  s.tokensSavedByCliIsolation += Number(delta.cliIsolationTokens) || 0;
+  s.tokensSavedByPromptCache += Number(delta.promptCacheTokens) || 0;
   s.cacheHits += Number(delta.cacheHits) || 0;
   s.cacheMisses += Number(delta.cacheMisses) || 0;
   s.claudeDowngrades += Number(delta.claudeDowngrades) || 0;

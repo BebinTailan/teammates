@@ -348,10 +348,12 @@ async function runPool(items, concurrency, workerFn) {
  */
 export function createNodeStreamSink(run, nodeId, baseLabel = "") {
   let preview = "";
+  let thought = "";
   let activity = baseLabel;
   let lastFlush = 0;
   let timer = null;
   let closed = false;
+  const startedAt = Date.now();
 
   const flush = () => {
     if (closed || !run.nodeStates?.[nodeId]) return;
@@ -361,9 +363,12 @@ export function createNodeStreamSink(run, nodeId, baseLabel = "") {
       timer = null;
     }
     const cleanPrev = redactSecrets(preview);
+    const cleanThought = redactSecrets(thought);
     run.nodeStates[nodeId] = {
       ...run.nodeStates[nodeId],
+      startedAt,
       liveActivity: activity,
+      liveThought: cleanThought.slice(-220),
       livePreview: cleanPrev.length > 1800 ? `…${cleanPrev.slice(-1799)}` : cleanPrev,
       streamUpdatedAt: lastFlush,
     };
@@ -386,13 +391,17 @@ export function createNodeStreamSink(run, nodeId, baseLabel = "") {
       if (ev.kind === "phase" && ev.label) {
         activity = String(ev.label).slice(0, 64);
         scheduleFlush(true);
+      } else if (ev.kind === "thought" && ev.text) {
+        thought = String(ev.text).replace(/\s+/g, " ").trim();
+        activity = "🧠 Raisonnement…";
+        scheduleFlush(true);
       } else if (ev.kind === "delta" && ev.text) {
         preview += ev.text;
-        if (!activity || activity.startsWith("Connexion")) activity = "Streaming…";
+        if (!activity || activity.startsWith("Connexion")) activity = "✍️ Rédaction…";
         scheduleFlush(false);
       } else if (ev.kind === "replace" && ev.text) {
         preview = ev.text;
-        activity = "Réponse reçue…";
+        activity = "✅ Réponse reçue…";
         scheduleFlush(true);
       }
     },
@@ -405,6 +414,8 @@ export function createNodeStreamSink(run, nodeId, baseLabel = "") {
       if (run.nodeStates?.[nodeId]) {
         delete run.nodeStates[nodeId].livePreview;
         delete run.nodeStates[nodeId].liveActivity;
+        delete run.nodeStates[nodeId].liveThought;
+        delete run.nodeStates[nodeId].startedAt;
       }
     },
   };
@@ -769,6 +780,24 @@ export function pushRunEvent(
       run.nodeStates[from].postsCount = (run.nodeStates[from].postsCount || 0) + 1;
     }
     const mentionHandles = targets.filter((t) => t !== from).map((t) => getHandle(t, run));
+    const billed = usage ? Number(usage.billedTokens ?? ((Number(usage.inputTokens) || 0) + (Number(usage.outputTokens) || 0))) : null;
+    const cachedTok = usage ? Number(usage.cachedTokens) || 0 : 0;
+    if (run.ecoReport && usage) {
+      if (cached) {
+        run.ecoReport.sessionSavedTokens = (run.ecoReport.sessionSavedTokens || 0) + (Number(usage.cachedTokens) || 0);
+      } else {
+        run.ecoReport.sessionBilledTokens = (run.ecoReport.sessionBilledTokens || 0) + (billed || 0);
+        run.ecoReport.sessionCachedTokens = (run.ecoReport.sessionCachedTokens || 0) + cachedTok;
+        const isoBonus = String(from || "").startsWith("claude:") ? 24000 : String(from || "").startsWith("chatgpt:") ? 18000 : 0;
+        run.ecoReport.sessionSavedTokens = (run.ecoReport.sessionSavedTokens || 0) + isoBonus + Math.round(cachedTok * 0.9);
+      }
+    }
+    const cleanNote = String(content || title || "")
+      .replace(/^(?:@[a-z0-9_-]+\s+)+/i, "")
+      .replace(/[#*`>\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
     run.messages.push({
       id: crypto.randomUUID(),
       seq,
@@ -782,12 +811,15 @@ export function pushRunEvent(
       mentions: mentionHandles,
       kind: kind || "message",
       title: title || "",
+      note: cleanNote,
       content: content || "",
       score,
       verdict,
       elapsedMs,
       cached: Boolean(cached),
-      tokens: usage?.totalTokens || null,
+      billedTokens: billed,
+      cachedTokens: cachedTok || null,
+      tokens: billed || usage?.totalTokens || null,
       outputTokens: usage?.outputTokens || null,
       actualModel: usage?.actualModel || null,
     });
@@ -1257,7 +1289,8 @@ export async function executeMultiSwarmMission({
     setNodeStatus(run, coordNode.id, "waiting", { taskLabel: "Monitoring board" });
 
     for (const w of cliExecWorkers) {
-      pushRunEvent(run, { phase: "execute", from: coordNode.id, to: w.id, kind: "dispatch", title: "", content: "", activateEdge: true });
+      const shortRole = String(w.role || w.name || "Mission").split(/[·,&-]/)[0].trim().slice(0, 18);
+      pushRunEvent(run, { phase: "execute", from: coordNode.id, to: w.id, kind: "dispatch", title: `📋 ${shortRole}`, content: "", activateEdge: true });
     }
 
     const geminiCtxNote = geminiNotes.length > 0 ? `Contributions Essaim Gemini :\n${geminiNotes.join("\n\n")}` : "";

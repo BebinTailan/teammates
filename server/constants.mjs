@@ -6,13 +6,13 @@ const __dirname = path.dirname(__filename);
 
 export const PLUGIN_ROOT = path.resolve(__dirname, "..");
 export const SERVER_NAME = "teammates";
-export const SERVER_VERSION = "10.1.0";
+export const SERVER_VERSION = "10.2.0";
 export const DEFAULT_TIMEOUT_SEC = 110;
 export const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
 export const STATUS_CACHE_TTL_MS = 15 * 1000;
 export const MAX_HISTORY = 40;
 export const IS_WIN = process.platform === "win32";
-export const APP_URI = "ui://teammates/swarm-v10-1.html";
+export const APP_URI = "ui://teammates/swarm-v10-2.html";
 export const APP_HTML_PATH = process.env.TEAMMATES_APP_HTML || path.join(PLUGIN_ROOT, "ui", "app.html");
 
 export const ALL_AGENTS = ["gemini", "chatgpt", "claude"];
@@ -75,11 +75,11 @@ export const DEFAULT_ROLES = {
 
 export const CLAUDE_LITE_DEFAULTS = {
   enabled: true,
-  maxTier: "sonnet", // "haiku" | "sonnet" | "opus"
+  maxTier: "haiku", // "haiku" | "sonnet" | "opus" — Haiku 5.5 by default for maximum Claude quota protection
   workerTier: "haiku",
   maxSharePct: 25,
   blockImplicitWake: true,
-  maxContextTokens: 1800,
+  maxContextTokens: 1600,
 };
 
 export const ECO_DEFAULTS = {

@@ -340,7 +340,9 @@ export async function handleToolCall(name, args = {}) {
     const totalSaved =
       (uiState.savings.tokensSavedByCompression || 0) +
       (uiState.savings.tokensSavedByCache || 0) +
-      (uiState.savings.tokensSavedByClaudeLite || 0);
+      (uiState.savings.tokensSavedByClaudeLite || 0) +
+      (uiState.savings.tokensSavedByCliIsolation || 0) +
+      Math.round((uiState.savings.tokensSavedByPromptCache || 0) * 0.9);
     return {
       content: [
         {
