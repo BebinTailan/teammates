@@ -1,9 +1,9 @@
 {
   "name": "teammates",
-  "version": "10.4.0",
+  "version": "11.0.0",
   "private": true,
   "type": "module",
-  "description": "Spatial 3-AI Swarm Command Center with Rust Eco-Engine, Claude-Lite Guardian, BM25 Context Packer, and SHA-256 Cache for Google Antigravity.",
+  "description": "Spatial 3-AI Swarm Command Center with Rust Eco-Engine, Durable JSONL Runtime, Repo Playbooks, Overlap Detector & Zero-Cargo Doctor for Google Antigravity.",
   "scripts": {
     "build:ui": "node ui-src/build.mjs",
     "build:rust": "node scripts/build-rust.mjs",
@@ -12,6 +12,8 @@
     "test:js": "node --test test/*.test.mjs",
     "test": "npm run test:rust && npm run test:js",
     "bench": "node scripts/bench.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "fetch:rust": "node scripts/fetch-rust-core.mjs",
     "install:local": "node scripts/install-local.mjs"
   },
   "engines": {

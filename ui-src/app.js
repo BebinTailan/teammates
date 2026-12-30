@@ -359,8 +359,13 @@ const state = {
   },
   showLiveNotes: true,
   cacheStats: { entries: 0, hits: 0, bytes: 0 },
-  rustEngine: { engine: "rust", version: "10.4.0", calls: 0, avgLatencyMs: 0 },
+  rustEngine: { engine: "rust", version: "11.0.0", calls: 0, avgLatencyMs: 0 },
   localLlmStatus: null,
+  playbooks: [],
+  playbookDiagnostics: [],
+  worktreeOverlaps: { hasOverlaps: false, overlapCount: 0, files: [] },
+  journalSummary: null,
+  doctor: null,
   gateSteeringDraft: "",
   quickExecModeOverride: null,
   expandedWtId: null,
@@ -679,6 +684,11 @@ export function ingestPayload(sc, fromPoll = false) {
   if (sc.cacheStats) state.cacheStats = sc.cacheStats;
   if (sc.rustEngine) state.rustEngine = sc.rustEngine;
   if (sc.localLlmStatus) state.localLlmStatus = sc.localLlmStatus;
+  if (Array.isArray(sc.playbooks)) state.playbooks = sc.playbooks;
+  if (Array.isArray(sc.playbookDiagnostics)) state.playbookDiagnostics = sc.playbookDiagnostics;
+  if (sc.worktreeOverlaps) state.worktreeOverlaps = sc.worktreeOverlaps;
+  if (sc.journalSummary) state.journalSummary = sc.journalSummary;
+  if (sc.doctor) state.doctor = sc.doctor;
   if (Array.isArray(sc.history)) state.history = sc.history;
   if (sc.status) state.status = sc.status;
   if (sc.pingResults) state.pingResults = sc.pingResults;
@@ -1419,11 +1429,33 @@ function renderWorktreesPanel(project) {
   const wts = (state.liveRun?.worktrees || []).filter((w) => ["ready", "applied", "rolled_back"].includes(w.status));
   if (wts.length === 0) return "";
   const verifyCmd = project?.verification?.command || "";
+  const ov = state.worktreeOverlaps;
+  const sevLabel = (s) => (s === "path_conflict" ? "Conflit chemin" : s === "line_overlap" ? "Lignes communes" : "Même fichier");
+  const sevColor = (s) => (s === "path_conflict" ? "var(--red)" : s === "line_overlap" ? "var(--amber)" : "var(--blue)");
   return `
     <section class="panel-strip" aria-label="Git Worktrees isolés">
-      <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px">
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;gap:8px;flex-wrap:wrap">
         <strong>🌿 Git Worktrees isolés (${wts.length}) — Sélection par fichier & Vérification</strong>
+        <button class="ap-pill is-ghost" style="height:22px;font-size:10.5px" id="btn-clean-orphan-wt" title="Nettoyer les worktrees orphelins propres">🧹 Orphelins</button>
       </div>
+      ${
+        ov?.hasOverlaps
+          ? `<div style="padding:8px 10px;border-radius:10px;border:1px solid rgba(255,159,10,.35);background:rgba(255,159,10,.08);font-size:11.2px;display:flex;flex-direction:column;gap:5px">
+               <strong style="color:var(--amber)">⚠ Chevauchement détecté entre workers (${ov.overlapCount} fichier(s) · 0 token LLM)</strong>
+               ${ov.files
+                 .slice(0, 6)
+                 .map((f) => {
+                   const ranges = (f.collidingRanges || []).slice(0, 3).map((r) => (r.start === r.end ? `L${r.start}` : `L${r.start}–L${r.end}`)).join(", ");
+                   return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                     <span style="padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(255,255,255,.06);color:${sevColor(f.severity)}">${sevLabel(f.severity)}</span>
+                     <code>${escapeHtml(f.file)}</code>
+                     <span style="color:var(--muted)">${f.workers.map((w) => escapeHtml(w.workerHandle)).join(" ↔ ")}${ranges ? ` (${ranges})` : ""}</span>
+                   </div>`;
+                 })
+                 .join("")}
+             </div>`
+          : ""
+      }
       ${wts
         .map((wt) => {
           const files = wt.files || [];
@@ -1493,7 +1525,12 @@ function renderSwarmTab(project, snap) {
                <span>⚡ Cette mission a été interrompue (bail expiré). Aucun quota n'est consommé sans ton accord.</span>
                <button class="ap-pill is-amber" id="btn-resume-stale">Reprendre maintenant</button>
              </div>`
-          : ""
+          : state.journalSummary?.resumableCount > 0 && state.liveRun?.status !== "running"
+            ? `<div class="stale-banner">
+                 <span>🧾 Journal durable : <strong>${state.journalSummary.resumableCount}</strong> worker(s) incomplet(s) (${escapeHtml((state.journalSummary.resumableHandles || []).join(", "))}). Les workers déjà terminés sont préservés.</span>
+                 <button class="ap-pill is-amber" id="btn-resume-failed">⚡ Reprendre échoués (${state.journalSummary.resumableCount})</button>
+               </div>`
+            : ""
       }
 
       ${renderApprovalGateBanner()}
@@ -2032,11 +2069,22 @@ function renderConfigTab(project) {
             <button class="ap-pill is-blue" id="btn-save-verify">OK</button>
           </div>
         </div>
-        <div style="margin-top:6px;padding:7px 9px;border-radius:9px;background:var(--bg);border:1px solid var(--hairline);font-size:10.6px;color:var(--muted);word-break:break-all">
-          <strong>Chemins binaires épinglés :</strong><br/>
-          Codex : <code>${escapeHtml(state.status?.chatgpt?.path || "non détecté")}</code><br/>
-          Claude : <code>${escapeHtml(state.status?.claude?.path || "non détecté")}</code><br/>
-          Rust Core : <code>${escapeHtml(state.rustEngine?.binaryPath || "JS fallback")}</code>
+        <div style="margin-top:6px;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--hairline);font-size:10.6px;color:var(--muted);word-break:break-all;display:flex;flex-direction:column;gap:5px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <strong>🩺 Doctor, Binaires épinglés & Intégrité SHA-256</strong>
+            <div style="display:flex;gap:5px">
+              <button class="ap-pill" style="height:22px;font-size:10.5px" id="btn-run-doctor">🩺 Vérifier (Doctor)</button>
+              <button class="ap-pill is-ghost" style="height:22px;font-size:10.5px" id="btn-cfg-clean-wt">🧹 Worktrees orphelins</button>
+            </div>
+          </div>
+          <div>
+            Rust Core : <code>${escapeHtml(state.rustEngine?.binaryPath || "JS fallback")}</code>
+            · provenance=<code>${escapeHtml(state.doctor?.rustCore?.provenance || state.rustEngine?.provenance || "local")}</code>
+            · intégrité=<strong style="color:${state.doctor?.rustCore?.integrityStatus === "mismatch" ? "var(--red)" : "var(--green)"}">${escapeHtml(state.doctor?.rustCore?.integrityStatus || state.rustEngine?.integrityStatus || "local_trust")}</strong><br/>
+            Codex : <code>${escapeHtml(state.status?.chatgpt?.path || "non détecté")}</code><br/>
+            Claude : <code>${escapeHtml(state.status?.claude?.path || "non détecté")}</code><br/>
+            Git : <code>${escapeHtml(state.doctor?.toolchain?.git?.version || "auto")}</code> · Playbooks : <strong>${state.playbooks?.length || 0}</strong> (${(state.playbooks || []).filter((p) => p.source === "repo").length} dépôt)
+          </div>
         </div>
         <label class="row-between">
           <span>Passage de main automatique sur limite 5 h</span>
@@ -2160,6 +2208,21 @@ function renderCmdPalette(project) {
             (pr) => `<button class="ap-pill ${state.cmdSelectedPreset === pr.id ? "is-blue" : ""}" data-cmd-preset="${pr.id}">${escapeHtml(pr.label)}</button>`
           ).join("")}
         </div>
+        ${
+          Array.isArray(state.playbooks) && state.playbooks.length > 0
+            ? `<div style="display:flex;flex-direction:column;gap:5px;padding-top:4px;border-top:1px solid var(--hairline)">
+                 <span style="font-size:10.8px;color:var(--muted);font-weight:600">📘 Playbooks partageables (.teammates/playbooks — lecture seule garantie)</span>
+                 <div style="display:flex;gap:6px;flex-wrap:wrap">
+                   ${state.playbooks
+                     .map(
+                       (pb) =>
+                         `<button class="ap-pill" style="height:24px;font-size:11px" data-run-playbook="${escapeHtml(pb.qualifiedId)}" title="${escapeHtml(pb.description)}">${pb.source === "repo" ? "📁" : "📘"} ${escapeHtml(pb.title)}</button>`
+                     )
+                     .join("")}
+                 </div>
+               </div>`
+            : ""
+        }
         <textarea id="cmd-prompt-input" class="ap-input" style="height:82px;padding:9px 10px;resize:vertical;line-height:1.45" placeholder="Décris la tâche ou la question à confier au Swarm…">${escapeHtml(state.cmdPromptDraft)}</textarea>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
           <span style="font-size:11px;color:var(--muted)">${project.claudeLite?.enabled ? "🛡 Claude-Lite actif · BM25 + Cache SHA-256" : "⚡ Mode standard · BM25 + Cache SHA-256"}</span>
@@ -2665,6 +2728,33 @@ function bindEvents(project, snap) {
   document.getElementById("btn-save-verify")?.addEventListener("click", () => {
     const command = document.getElementById("inp-verify-cmd")?.value?.trim() || "";
     saveProject({ verification: { ...project.verification, command } }, "Commande de vérification enregistrée");
+  });
+
+  document.getElementById("btn-resume-failed")?.addEventListener("click", () => {
+    callTool("teammates_eco_control", { action: "resume_failed_only", session_id: state.sessionId || undefined, cwd: project.path || undefined });
+  });
+  const cleanOrphans = () =>
+    callTool("teammates_eco_control", { action: "cleanup_orphan_worktrees", session_id: state.sessionId || undefined, cwd: project.path || undefined });
+  document.getElementById("btn-clean-orphan-wt")?.addEventListener("click", cleanOrphans);
+  document.getElementById("btn-cfg-clean-wt")?.addEventListener("click", cleanOrphans);
+  document.getElementById("btn-run-doctor")?.addEventListener("click", () => {
+    callTool("teammates_eco_control", { action: "doctor", session_id: state.sessionId || undefined, cwd: project.path || undefined });
+  });
+  document.querySelectorAll("[data-run-playbook]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const pbId = el.getAttribute("data-run-playbook");
+      const extraPrompt = state.cmdPromptDraft.trim();
+      state.showCmdPalette = false;
+      state.cmdPromptDraft = "";
+      render();
+      callTool("teammates_eco_control", {
+        action: "run_playbook",
+        playbook_id: pbId,
+        prompt: extraPrompt || undefined,
+        session_id: state.sessionId || undefined,
+        cwd: project.path || undefined,
+      });
+    });
   });
 
   document.querySelectorAll("[data-wt-apply]").forEach((el) => {

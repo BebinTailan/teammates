@@ -2,6 +2,21 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [11.0.0] - 2026-12-30
+
+### Added
+- **Durable Crash-Proof JSONL Runtime & Selective Resume (`server/journal.mjs`)**:
+  - Append-only per-session event journal (`runs/<sessionId>.jsonl`) with `fsync` durability and truncated-tail crash tolerance.
+  - Automatic read-time reconciliation (`reconcileInterruptedRun`) marks lost in-flight workers as `interrupted` while strictly preserving all completed (`done`) worker outputs.
+  - **1-Click `⚡ Reprendre échoués` (`resume_failed_only`)** restarts ONLY `error` / `cancelled` / `interrupted` workers — never wasting quota re-running already-completed workers — plus safe `cleanup_orphan_worktrees` confined strictly inside the managed temp worktree root.
+- **Shareable Repo Playbooks (`server/playbooks.mjs` + `.teammates/playbooks/*.json`)**:
+  - Closed-schema validator rejecting privilege escalation keys (`allowWrite`, `verification`, `command`, `env`, `cwd`), symlink escapes, and duplicate IDs.
+  - Ships 3 built-in + repo-committed playbooks (`pre-commit-review`, `security-pr-audit`, `rust-perf-pass`), launchable in 1 click from `⌘K` Command Palette or `teammates_eco_control(action="run_playbook")`.
+- **Cross-Worker Overlap Detector (`detectWorktreeOverlaps` in `server/worktree.mjs`)**:
+  - Pure unified-diff hunk parser (`0` extra LLM calls) detecting `path_conflict` (delete vs edit, conflicting renames), `line_overlap` (exact colliding line intervals & insertion gaps), and `same_file` disjoint edits across parallel worktrees — surfaced inline in the Worktrees dock.
+- **Zero-Cargo SHA-256 Verified Rust Core Distribution & `npm run doctor`**:
+  - Repo-pinned `rust-core/checksums.json`, atomic streaming SHA-256 fetcher (`scripts/fetch-rust-core.mjs`) that refuses unverified/tampered binaries before execution, and `npm run doctor` (`--json` + live `Configuration` diagnostics card).
+
 ## [10.4.0] - 2026-12-30
 
 ### Added

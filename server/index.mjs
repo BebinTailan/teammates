@@ -45,12 +45,17 @@ import {
   planDynamicRoster,
   pushRunEvent,
   rankClustersForDomain,
+  reconcileSessionRun,
+  resumeFailedWorkers,
   retrySingleWorker,
   setNodeStatus,
 } from "./orchestrator.mjs";
+import { summarizeJournal } from "./journal.mjs";
 import { probeLocalLlmServers } from "./local-llm.mjs";
+import { loadPlaybooks, resolvePlaybook } from "./playbooks.mjs";
 import { rustCore } from "./rust-bridge.mjs";
-import { applyWorktreeToRepo, discardWorktree, rollbackWorktreePatch, verifyWorktreeWithCommand } from "./worktree.mjs";
+import { applyWorktreeToRepo, cleanupOrphanWorktrees, detectWorktreeOverlaps, discardWorktree, rollbackWorktreePatch, verifyWorktreeWithCommand } from "./worktree.mjs";
+import { collectDoctorReport } from "../scripts/doctor.mjs";
 import {
   CACHE_DIR,
   cloneDefaultMatrix,
@@ -78,6 +83,21 @@ function sendJson(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
 }
 
+let cachedDoctor = null;
+let cachedDoctorAt = 0;
+let cachedDoctorCwd = "";
+
+function getCachedDoctor(cwd, force = false) {
+  const key = String(cwd || process.cwd());
+  if (!force && cachedDoctor && cachedDoctorCwd === key && Date.now() - cachedDoctorAt < 30000) {
+    return cachedDoctor;
+  }
+  cachedDoctor = collectDoctorReport(key);
+  cachedDoctorAt = Date.now();
+  cachedDoctorCwd = key;
+  return cachedDoctor;
+}
+
 /**
  * Pure read-only UI state builder (NEVER silently triggers CLI executions or quota spend!).
  */
@@ -94,6 +114,11 @@ export async function buildUiState(forceStatus = false, sessionId = null) {
   void rustPing;
   const sid = resolveEffectiveSessionId(sessionId);
   const liveRun = loadLiveRun(sid, discovery.resolvedDefaults.chatgpt.master);
+  const reconciliation = liveRun ? reconcileSessionRun(liveRun) : { changed: false, interruptedWorkers: [], resumableWorkers: [] };
+  const worktreeOverlaps = detectWorktreeOverlaps(liveRun?.worktrees || []);
+  const playbookCatalog = loadPlaybooks(activeProj?.path || null);
+  const journalSummary = summarizeJournal(sid);
+  const doctorReport = getCachedDoctor(activeProj?.path || process.cwd(), forceStatus);
   return {
     version: SERVER_VERSION,
     sessionId: sid,
@@ -111,6 +136,15 @@ export async function buildUiState(forceStatus = false, sessionId = null) {
     cacheStats: cacheStats || { entries: 0, hits: 0, bytes: 0 },
     rustEngine: rustCore.getTelemetry(),
     localLlmStatus,
+    playbooks: playbookCatalog.playbooks,
+    playbookDiagnostics: playbookCatalog.diagnostics,
+    worktreeOverlaps,
+    journalSummary: {
+      ...journalSummary,
+      resumableCount: reconciliation.resumableWorkers.length,
+      resumableHandles: reconciliation.resumableWorkers.map((w) => w.handle),
+    },
+    doctor: doctorReport,
     history: store.history,
     liveRun,
     status,
@@ -235,12 +269,18 @@ export const TOOLS = [
             "rollback_worktree",
             "cancel_worker",
             "retry_worker",
+            "resume_failed_only",
+            "cleanup_orphan_worktrees",
+            "run_playbook",
+            "list_playbooks",
+            "doctor",
             "diff_review",
             "probe_local_llm",
           ],
         },
         session_id: { type: "string" },
         agent_id: { type: "string" },
+        playbook_id: { type: "string" },
         prompt: { type: "string" },
         context: { type: "string" },
         exec_mode: { type: "string", enum: ["auto", "swarm", "normal", "direct", "debate"] },
@@ -517,6 +557,77 @@ export async function handleToolCall(name, args = {}) {
       return {
         content: [{ type: "text", text: `↻ Relance de ${args.agent_id} en cours…` }],
         structuredContent: { ...uiState, setupMessage: `↻ Relance de ${args.agent_id}…` },
+      };
+    }
+
+    if (args.action === "resume_failed_only") {
+      void resumeFailedWorkers({ sessionId: sid, project, cwd: args.cwd });
+      await new Promise((r) => setTimeout(r, 80));
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: "⚡ Reprise sélective des workers échoués/interrompus lancée (workers réussis préservés)." }],
+        structuredContent: { ...uiState, setupMessage: "⚡ Reprise sélective lancée…" },
+      };
+    }
+
+    if (args.action === "cleanup_orphan_worktrees") {
+      const liveRun = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
+      const activePaths = new Set((liveRun?.worktrees || []).filter((w) => w.status === "ready" || w.status === "active").map((w) => w.wtPath));
+      const cleanRes = cleanupOrphanWorktrees(args.cwd || project.path, activePaths);
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: cleanRes.message }],
+        structuredContent: { ...uiState, setupMessage: cleanRes.message },
+      };
+    }
+
+    if (args.action === "list_playbooks") {
+      const catalog = loadPlaybooks(args.cwd || project.path || null);
+      return {
+        content: [{ type: "text", text: JSON.stringify(catalog, null, 2) }],
+        structuredContent: catalog,
+      };
+    }
+
+    if (args.action === "run_playbook" && args.playbook_id) {
+      const repoRoot = args.cwd || project.path || null;
+      const catalog = loadPlaybooks(repoRoot);
+      const pb = resolvePlaybook(catalog, args.playbook_id);
+      if (!pb) {
+        const uiState = await buildUiState(false, sid);
+        return {
+          content: [{ type: "text", text: `Playbook introuvable : ${args.playbook_id}` }],
+          structuredContent: { ...uiState, setupMessage: `Playbook introuvable : ${args.playbook_id}` },
+        };
+      }
+      const userPrompt = String(args.prompt || "").trim() || `${pb.title} — ${pb.description}`;
+      // Security invariant: repo playbooks NEVER override allowWrite or verification commands
+      const safeProject = { ...project, allowWrite: false };
+      void executeMultiSwarmMission({
+        project: safeProject,
+        prompt: userPrompt,
+        context: args.context || "",
+        requestedWorkers: pb.workers,
+        cwd: repoRoot || undefined,
+        sessionId: sid,
+        resetBoard: false,
+        execModeOverride: pb.execMode,
+        isBackground: true,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: `📘 Playbook « ${pb.title} » (${pb.qualifiedId}) lancé en lecture seule.` }],
+        structuredContent: { ...uiState, setupMessage: `📘 Playbook « ${pb.title} » lancé…` },
+      };
+    }
+
+    if (args.action === "doctor") {
+      const report = collectDoctorReport(args.cwd || project.path || process.cwd());
+      const uiState = await buildUiState(true, sid);
+      return {
+        content: [{ type: "text", text: JSON.stringify(report, null, 2) }],
+        structuredContent: { ...uiState, doctor: report, setupMessage: `🩺 Doctor : ${report.healthy ? "OK" : "Attention"} · ${report.rustCore.engine.toUpperCase()} (${report.rustCore.provenance})` },
       };
     }
 

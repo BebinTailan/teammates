@@ -45,9 +45,10 @@ jobs:
       - name: Run Node.js & MCP integration test suite
         run: npm run test:js
 
-      - name: Verify plugin manifests parse cleanly
+      - name: Verify plugin manifests, checksums & playbooks parse cleanly
         run: |
-          node -e "for (const f of ['plugin.json','mcp_config.json','hooks.json','package.json']) JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('All manifests valid');"
+          node -e "for (const f of ['plugin.json','mcp_config.json','hooks.json','package.json','rust-core/checksums.json','.teammates/playbooks/pre-commit-review.json','.teammates/playbooks/security-pr-audit.json','.teammates/playbooks/rust-perf-pass.json']) JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('All manifests & playbooks valid');"
+          npm run doctor -- --json
 
       - name: Upload teammates-core artifact
         uses: actions/upload-artifact@v4
@@ -69,12 +70,14 @@ jobs:
         with:
           path: release-artifacts
 
-      - name: Package release binaries
+      - name: Package release binaries & SHA-256 checksums
         run: |
           mkdir -p dist
           cp release-artifacts/teammates-core-ubuntu-latest/teammates-core dist/teammates-core-linux-x64
-          cp release-artifacts/teammates-core-macos-latest/teammates-core dist/teammates-core-macos-arm64
-          cp release-artifacts/teammates-core-windows-latest/teammates-core.exe dist/teammates-core-windows-x64.exe
+          cp release-artifacts/teammates-core-macos-latest/teammates-core dist/teammates-core-darwin-arm64
+          cp release-artifacts/teammates-core-windows-latest/teammates-core.exe dist/teammates-core-win32-x64.exe
+          (cd dist && sha256sum teammates-core-* > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

@@ -304,3 +304,329 @@ export function discardWorktree(wt) {
   }
   return { ok: true };
 }
+
+/**
+ * Pure unified-diff hunk parser for Cross-Worker Overlap Detection (v11.0.0, 0 extra LLM calls!).
+ * Parses unified diff patches (`diff --git`, `rename from/to`, `@@ -a[,b] +c[,d] @@`) into:
+ * - modified/deleted half-open original-line intervals `[start, end)`
+ * - pure insertion boundaries `gap(k)`
+ * - path operations (`modify` | `add` | `delete` | `rename` | `binary`)
+ */
+export function parseUnifiedPatchSpans(patchText) {
+  const files = new Map();
+  const lines = String(patchText || "").split(/\r?\n/);
+  let cur = null;
+  let oldCursor = 0;
+  let inHunk = false;
+  let runDelStart = null;
+  let runDelEnd = null;
+  let runHasAdd = false;
+
+  const flushRun = () => {
+    if (!cur) return;
+    if (runDelStart !== null) {
+      cur.intervals.push([runDelStart, runDelEnd]);
+    } else if (runHasAdd) {
+      const k = Math.max(0, oldCursor - 1);
+      if (!cur.gaps.includes(k)) cur.gaps.push(k);
+    }
+    runDelStart = null;
+    runDelEnd = null;
+    runHasAdd = false;
+  };
+
+  const ensureEntry = (sourcePath, destPath) => {
+    const key = sourcePath && sourcePath !== "/dev/null" ? sourcePath : destPath;
+    if (!key) return null;
+    let entry = files.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        sourcePath: sourcePath === "/dev/null" ? null : sourcePath || key,
+        destPath: destPath === "/dev/null" ? null : destPath || key,
+        op: "modify",
+        binary: false,
+        intervals: [],
+        gaps: [],
+      };
+      files.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      flushRun();
+      inHunk = false;
+      const m = line.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/);
+      cur = m ? ensureEntry(m[1], m[2]) : null;
+      continue;
+    }
+    if (!cur) continue;
+    if (line.startsWith("rename from ")) {
+      cur.sourcePath = line.slice("rename from ".length).trim();
+      cur.op = "rename";
+      continue;
+    }
+    if (line.startsWith("rename to ")) {
+      cur.destPath = line.slice("rename to ".length).trim();
+      cur.op = "rename";
+      continue;
+    }
+    if (line.startsWith("new file mode ")) {
+      cur.op = "add";
+      cur.sourcePath = null;
+      continue;
+    }
+    if (line.startsWith("deleted file mode ")) {
+      cur.op = "delete";
+      cur.destPath = null;
+      continue;
+    }
+    if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
+      cur.binary = true;
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      flushRun();
+      const hm = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      if (hm) {
+        const oldStart = Number(hm[1]);
+        const oldCount = hm[2] === undefined ? 1 : Number(hm[2]);
+        inHunk = true;
+        if (oldCount === 0) {
+          // Pure insertion hunk at gap(oldStart)
+          if (!cur.gaps.includes(oldStart)) cur.gaps.push(oldStart);
+          oldCursor = oldStart + 1;
+        } else {
+          oldCursor = oldStart;
+        }
+      }
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith("\\ No newline")) continue;
+    if (line.startsWith("-")) {
+      if (runDelStart === null) runDelStart = oldCursor;
+      oldCursor += 1;
+      runDelEnd = oldCursor;
+    } else if (line.startsWith("+")) {
+      runHasAdd = true;
+    } else if (line.startsWith(" ")) {
+      flushRun();
+      oldCursor += 1;
+    } else {
+      flushRun();
+      inHunk = false;
+    }
+  }
+  flushRun();
+  return [...files.values()];
+}
+
+function intervalsOverlap(a, b) {
+  return Math.max(a[0], b[0]) < Math.min(a[1], b[1]);
+}
+
+function gapInsideInterval(gapK, iv) {
+  return gapK >= iv[0] && gapK < iv[1] - 1;
+}
+
+/**
+ * Pure Cross-Worker Overlap Detector (0 extra LLM calls!).
+ * Compares ready worktrees from distinct workers and reports:
+ * - `path_conflict` (delete vs edit, conflicting renames, two workers adding same file)
+ * - `line_overlap` (overlapping original-line intervals or identical pure-insertion gap)
+ * - `same_file` (same file edited on disjoint lines)
+ */
+export function detectWorktreeOverlaps(worktrees = []) {
+  const ready = (Array.isArray(worktrees) ? worktrees : []).filter((w) => w && w.status === "ready" && (w.patch || (w.files && w.files.length)));
+  if (ready.length < 2) {
+    return { hasOverlaps: false, overlapCount: 0, files: [] };
+  }
+
+  // Group touches by normalized file path (indexing both sourcePath and destPath)
+  const byFile = new Map();
+  for (const wt of ready) {
+    const parsed = parseUnifiedPatchSpans(wt.patch || "");
+    const touchedEntries =
+      parsed.length > 0
+        ? parsed
+        : (wt.files || []).map((f) => ({
+            key: f.file,
+            sourcePath: f.file,
+            destPath: f.file,
+            op: "modify",
+            binary: false,
+            intervals: [],
+            gaps: [],
+          }));
+    for (const entry of touchedEntries) {
+      const targetKeys = new Set([entry.sourcePath, entry.destPath].filter(Boolean));
+      for (const fk of targetKeys) {
+        if (!byFile.has(fk)) byFile.set(fk, []);
+        byFile.get(fk).push({
+          worktreeId: wt.id,
+          workerHandle: wt.workerHandle || wt.id,
+          op: entry.op,
+          sourcePath: entry.sourcePath,
+          destPath: entry.destPath,
+          binary: entry.binary,
+          intervals: entry.intervals,
+          gaps: entry.gaps,
+        });
+      }
+    }
+  }
+
+  const overlaps = [];
+  for (const [file, touches] of byFile.entries()) {
+    const distinctWorkers = new Set(touches.map((t) => t.workerHandle));
+    if (distinctWorkers.size < 2) continue;
+
+    let severity = "same_file";
+    const collidingRanges = [];
+
+    for (let i = 0; i < touches.length; i++) {
+      for (let j = i + 1; j < touches.length; j++) {
+        const a = touches[i];
+        const b = touches[j];
+        if (a.workerHandle === b.workerHandle) continue;
+
+        // Path-level conflicts: delete vs anything, add vs add on same dest, conflicting renames
+        if (
+          a.op === "delete" ||
+          b.op === "delete" ||
+          (a.op === "add" && b.op === "add") ||
+          (a.op === "rename" && b.op === "rename" && a.destPath !== b.destPath) ||
+          (a.op === "rename" && b.op === "add" && a.destPath === b.destPath) ||
+          (b.op === "rename" && a.op === "add" && a.destPath === b.destPath)
+        ) {
+          severity = "path_conflict";
+        }
+
+        // Line-interval intersections
+        for (const ia of a.intervals) {
+          for (const ib of b.intervals) {
+            if (intervalsOverlap(ia, ib)) {
+              if (severity !== "path_conflict") severity = "line_overlap";
+              collidingRanges.push({
+                start: Math.max(ia[0], ib[0]),
+                end: Math.min(ia[1], ib[1]) - 1,
+                workers: [a.workerHandle, b.workerHandle],
+              });
+            }
+          }
+          for (const gb of b.gaps) {
+            if (gapInsideInterval(gb, ia)) {
+              if (severity !== "path_conflict") severity = "line_overlap";
+              collidingRanges.push({ start: gb, end: gb, workers: [a.workerHandle, b.workerHandle] });
+            }
+          }
+        }
+        for (const ga of a.gaps) {
+          if (b.gaps.includes(ga)) {
+            if (severity !== "path_conflict") severity = "line_overlap";
+            collidingRanges.push({ start: ga, end: ga, workers: [a.workerHandle, b.workerHandle] });
+          }
+          for (const ib of b.intervals) {
+            if (gapInsideInterval(ga, ib)) {
+              if (severity !== "path_conflict") severity = "line_overlap";
+              collidingRanges.push({ start: ga, end: ga, workers: [a.workerHandle, b.workerHandle] });
+            }
+          }
+        }
+      }
+    }
+
+    overlaps.push({
+      file,
+      severity,
+      workers: touches.map((t) => ({
+        worktreeId: t.worktreeId,
+        workerHandle: t.workerHandle,
+        op: t.op,
+        intervals: t.intervals,
+        gaps: t.gaps,
+      })),
+      collidingRanges,
+    });
+  }
+
+  return {
+    hasOverlaps: overlaps.length > 0,
+    overlapCount: overlaps.length,
+    files: overlaps.sort((a, b) => {
+      const rank = { path_conflict: 0, line_overlap: 1, same_file: 2 };
+      return (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3) || a.file.localeCompare(b.file);
+    }),
+  };
+}
+
+/**
+ * Safely cleans up orphan Teammates worktrees strictly confined under `os.tmpdir()/teammates-worktrees`.
+ * Never removes active worktrees, never follows symlinks outside the managed root, and skips dirty worktrees.
+ */
+export function cleanupOrphanWorktrees(repoCwd, activeWorktreePaths = new Set()) {
+  const managedRoot = path.resolve(os.tmpdir(), "teammates-worktrees");
+  if (!fs.existsSync(managedRoot)) {
+    return { ok: true, removed: [], skipped: [], message: "Aucun worktree orphelin détecté." };
+  }
+  const realManagedRoot = fs.realpathSync(managedRoot);
+  const activeNormalized = new Set([...activeWorktreePaths].map((p) => path.resolve(String(p || "")).toLowerCase()));
+  const removed = [];
+  const skipped = [];
+
+  for (const entry of fs.readdirSync(realManagedRoot, { withFileTypes: true })) {
+    const full = path.join(realManagedRoot, entry.name);
+    try {
+      const lstat = fs.lstatSync(full);
+      if (lstat.isSymbolicLink() || !lstat.isDirectory()) {
+        skipped.push({ path: full, reason: "symlink_or_non_dir" });
+        continue;
+      }
+      const realEntry = fs.realpathSync(full);
+      if (!realEntry.startsWith(realManagedRoot + path.sep)) {
+        skipped.push({ path: full, reason: "outside_managed_root" });
+        continue;
+      }
+      if (activeNormalized.has(path.resolve(realEntry).toLowerCase())) {
+        skipped.push({ path: realEntry, reason: "active_in_session" });
+        continue;
+      }
+      if (repoCwd && isGitRepo(repoCwd)) {
+        // Safe non-force remove first so dirty worktrees are preserved and reported
+        const rm = runGit(repoCwd, ["worktree", "remove", "--", realEntry], undefined, 8000);
+        if (rm.status === 0) {
+          removed.push(realEntry);
+          continue;
+        }
+        const errText = `${rm.stderr || rm.stdout || ""}`;
+        if (/not a working tree/i.test(errText)) {
+          fs.rmSync(realEntry, { recursive: true, force: true });
+          removed.push(realEntry);
+        } else {
+          skipped.push({ path: realEntry, reason: "dirty_or_locked" });
+        }
+      } else {
+        skipped.push({ path: realEntry, reason: "no_repo_context" });
+      }
+    } catch (err) {
+      skipped.push({ path: full, reason: err.message });
+    }
+  }
+
+  if (repoCwd && isGitRepo(repoCwd)) {
+    runGit(repoCwd, ["worktree", "prune"]);
+  }
+
+  return {
+    ok: true,
+    removed,
+    skipped,
+    message:
+      removed.length > 0
+        ? `🧹 ${removed.length} worktree(s) orphelin(s) nettoyé(s)${skipped.length ? ` (${skipped.length} préservé(s))` : ""}.`
+        : `Aucun worktree orphelin propre à supprimer (${skipped.length} actif(s)/sale(s) préservé(s)).`,
+  };
+}

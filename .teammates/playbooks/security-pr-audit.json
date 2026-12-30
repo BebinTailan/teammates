@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "security-pr-audit",
+  "title": "Security PR Audit (Repo)",
+  "description": "Revue AppSec dédiée avant merge sur main : surface d'attaque CLI, Git worktrees, MCP et gestion des secrets.",
+  "execMode": "swarm",
+  "tags": ["security", "pr", "appsec"],
+  "workers": [
+    {
+      "id": "lead",
+      "cluster": "gemini",
+      "handle": "@gemini-appsec",
+      "name": "Gemini Threat Lead",
+      "role": "Modélisation des Menaces",
+      "tier": "master"
+    },
+    {
+      "id": "io-audit",
+      "cluster": "chatgpt",
+      "handle": "@gpt-io-sec",
+      "name": "GPT I/O & Process Sec",
+      "role": "Auditeur Processus & Fichiers",
+      "task": "Audite les appels child_process, Git, chemins de fichiers Windows/POSIX et validation des schémas JSON."
+    },
+    {
+      "id": "claude-lite",
+      "cluster": "claude",
+      "handle": "@claude-sec-lite",
+      "name": "Claude Lite AppSec",
+      "role": "Second Avis AppSec (Lite)",
+      "task": "Revue brève des risques critiques (P0/P1) : escalade de privilèges, injection ou contournement d'intégrité."
+    },
+    {
+      "id": "judge",
+      "cluster": "chatgpt",
+      "handle": "@gpt-sec-judge",
+      "name": "GPT Sec Judge",
+      "role": "Arbitre AppSec",
+      "isJudge": true,
+      "task": "Classe les constats confirmés (P0/P1/P2) avec le correctif minimal pour chacun."
+    }
+  ]
+}
