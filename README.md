@@ -15,7 +15,7 @@ Run AI coding agents in parallel inside Google Antigravity, review isolated Git 
 
 <p>
   <a href="https://github.com/BebinTailan/teammates/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/BebinTailan/teammates/ci.yml?branch=feat%2Fv10-rust-eco-engine&style=for-the-badge&label=CI" alt="CI Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/BebinTailan/teammates/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" />
   </a>
   <a href="https://github.com/BebinTailan/teammates/tags">
     <img src="https://img.shields.io/badge/release-v10.3.0-0A84FF?style=for-the-badge" alt="Version 10.3.0" />
