@@ -2,10 +2,9 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "teammates",
   "displayName": "Teammates",
-  "version": "11.1.1",
-  "description": "Multi-model coding cockpit for Antigravity: orchestrate Gemini, ChatGPT (Codex CLI), and Claude Code side-by-side with isolated Git worktrees, shareable repo playbooks, Claude-Lite quota protection, and a zero-dependency Rust Eco-Engine.",
+  "version": "11.1.2",
+  "description": "Spatial multi-model coding cockpit: orchestrate Gemini, Codex CLI, and Claude Code with isolated Git worktrees, playbooks, and a Rust Eco-Engine.",
   "logo": "assets/logo.svg",
-  "category": "Developer Tools",
   "license": "MIT",
   "author": {
     "name": "BebinTailan",

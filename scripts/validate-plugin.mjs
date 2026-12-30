@@ -55,6 +55,28 @@ const manifest = readJson("plugin.json");
 const pkg = readJson("package.json");
 
 if (manifest && pkg) {
+  const OFFICIAL_SCHEMA_KEYS = new Set([
+    "$schema",
+    "name",
+    "displayName",
+    "description",
+    "version",
+    "disabled",
+    "logo",
+    "suggestedPrompts",
+    "skills",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+    "extensions",
+  ]);
+  for (const key of Object.keys(manifest)) {
+    if (!OFFICIAL_SCHEMA_KEYS.has(key)) {
+      fail(`plugin.json: disallowed top-level property '${key}' (violates official schema additionalProperties: false)`);
+    }
+  }
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(manifest.name || ""))) {
     fail(`plugin.json: 'name' must be lowercase kebab-case (got '${manifest.name}')`);
   } else {

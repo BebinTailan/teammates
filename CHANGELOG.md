@@ -2,6 +2,11 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [11.1.2] - 2026-12-30
+
+### Fixed
+- **Strict `https://antigravity.google/schemas/v1/plugin.json` Conformance (`additionalProperties: false`)**: removed non-schema `"category"` key from `plugin.json`, tightened `description` to 145 characters (within the 120–160 Marketplace card guideline), enforced the exact official allowlist in `scripts/validate-plugin.mjs`, and added the official partner intake form URL to `docs/MARKETPLACE_SUBMISSION.md`.
+
 ## [11.1.1] - 2026-12-30
 
 ### Hardened (Zero Behavioral Changes — Marketplace Final Polish)

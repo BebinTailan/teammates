@@ -1,6 +1,6 @@
 # Google Antigravity Plugin Marketplace — Submission Package
 
-This document contains everything required to submit and verify **Teammates** on the **Google Antigravity Agent Marketplace** (`antigravity-plugins-partners`).
+This document contains everything required to submit and verify **Teammates** on the **Google Antigravity Agent Marketplace** (`antigravity-plugins-partners`) via the official **[Antigravity Marketplace Partner Intake Form](https://forms.gle/2EX5RFYPoJe1UgxR9)**.
 
 ---
 
@@ -8,10 +8,10 @@ This document contains everything required to submit and verify **Teammates** on
 
 | Field | Value |
 | :--- | :--- |
+| **Submission Form** | https://forms.gle/2EX5RFYPoJe1UgxR9 |
 | **Plugin Name (`name`)** | `teammates` |
 | **Display Name (`displayName`)** | `Teammates` |
-| **Version (`version`)** | `11.1.1` |
-| **Category (`category`)** | `Developer Tools` |
+| **Version (`version`)** | `11.1.2` |
 | **License (`license`)** | `MIT` |
 | **Author** | `BebinTailan` (`https://github.com/BebinTailan`) |
 | **Repository** | `https://github.com/BebinTailan/teammates` |
