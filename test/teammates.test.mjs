@@ -10,7 +10,7 @@ import { SERVER_VERSION } from "../server/constants.mjs";
 import { compareSemverDesc } from "../server/discovery.mjs";
 import { jsEstimateTokens, jsPackContext, jsSolveRoute, rustCore } from "../server/rust-bridge.mjs";
 import { resolveTierModel } from "../server/cli-runners.mjs";
-import { defaultProject, normalizeUsageStats, sanitizeProject } from "../server/store.mjs";
+import { computeQuotaRecoveryTimeline, defaultProject, normalizeUsageStats, redactSecrets, sanitizeProject } from "../server/store.mjs";
 import { handleMessage, TOOLS } from "../server/index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -189,5 +189,51 @@ test("Rust workspace scanner extracts symbols on teammates repository", async ()
   assert.ok(scan.fileCount >= 10);
   assert.ok(scan.fingerprint.length >= 8);
   assert.ok(scan.compactMap.includes("Repo Map"));
+});
+
+test("v10.1: Secret redaction masks API keys and bearer tokens before UI/export", () => {
+  const raw = "Header Authorization: Bearer eyJhbGciOiJIUzI1NiJ9 and sk-proj-1234567890abcdef123456";
+  const safe = redactSecrets(raw);
+  assert.ok(!safe.includes("eyJhbGciOiJIUzI1NiJ9"));
+  assert.ok(!safe.includes("sk-proj-1234567890abcdef123456"));
+  assert.ok(safe.includes("[REDACTED_TOKEN]"));
+  assert.ok(safe.includes("[REDACTED_KEY]"));
+});
+
+test("v10.1: 5h Quota recovery timeline computes sparkline points and next drop countdown", () => {
+  const nowMin = Math.floor(Date.now() / 60000);
+  const tl = computeQuotaRecoveryTimeline({
+    chatgpt: { buckets5h: { [nowMin - 280]: 3.0, [nowMin - 10]: 1.5 } },
+    claude: { buckets5h: {} },
+  });
+  assert.equal(tl.chatgpt.points.length, 31);
+  assert.equal(tl.chatgpt.totalCurrent, 4.5);
+  assert.ok(tl.chatgpt.nextDropInMin >= 15 && tl.chatgpt.nextDropInMin <= 25);
+  assert.equal(tl.chatgpt.nextDropUnits, 3);
+  assert.equal(tl.claude.nextDropInMin, null);
+});
+
+test("v10.1: Rust SimHash polarity guard blocks opposite intents and pre-flight estimate_mission runs locally", async () => {
+  const sim = await rustCore.call("simhash", {
+    text: "Add authentication check on admin endpoint",
+    other: "Remove authentication check on admin endpoint",
+  });
+  assert.equal(sim.polaritySafe, false);
+
+  const preflight = await handleMessage({
+    id: 99,
+    method: "tools/call",
+    params: {
+      name: "teammates_eco_control",
+      arguments: {
+        action: "estimate_mission",
+        prompt: "Rename variable foo to bar in README",
+        cwd: ROOT,
+      },
+    },
+  });
+  const est = preflight.result.structuredContent.estimate;
+  assert.ok(est.inputTokens > 0);
+  assert.equal(est.claudeCallsExpected, 0);
   rustCore.shutdown();
 });

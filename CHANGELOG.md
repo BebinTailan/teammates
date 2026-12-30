@@ -2,6 +2,24 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [10.1.0] - 2026-12-30
+
+### Added
+- **True Real-Time CLI Streaming & Secret Redaction**:
+  - Incremental UTF-8 `StringDecoder` + CRLF-safe JSONL line streaming in `spawnCli()` (`onLine` callback) with Windows process-tree timeout cleanup and stdin `EPIPE` safety.
+  - Streams live Codex phases (`turn.started`, `item.started`, `agent_message`) and Claude `stream-json` partial text deltas directly into `nodeStates[id].livePreview` (~250ms throttled flush, ~420ms active UI polling with targeted DOM patching).
+  - Automatic secret redaction (`sk-*`, `ghp_*`, `AIza*`, `AKIA*`, `Bearer *`) before streaming previews to the UI or exporting Markdown.
+- **Git Diff Priority Packer & Content-Hashed Workspace Fingerprint**:
+  - Captures compact `git diff --unified=2` hunks (priority=2 with reserved 65% floor in Rust BM25 packer, excluding lockfiles/binaries) and hashes the diff content into `workspaceFp`.
+- **Pre-Flight Zero-Cost Mission Estimator (`teammates_eco_control` -> `estimate_mission`)**:
+  - Estimates input/output tokens, BM25 compression %, diff hunks included, expected Claude/ChatGPT calls, and quota units locally in `<5ms` with zero CLI invocations.
+- **Advisory Rust SimHash Near-Duplicate Detector (`rust-core/src/simhash.rs`)**:
+  - 64-bit FNV-1a SimHash + Hamming distance + Jaccard similarity + polarity/negation & numeric constraint safety guard (`add auth` vs `remove auth` blocked) running in advisory/shadow mode.
+- **Live Spatial UX Upgrades**:
+  - Always-on sleek **Bottom Swarm Quick-Composer** with `@handle` autocomplete, 4 quick presets, live debounced pre-flight cost chip, and double-submit lock.
+  - **300-Minute 5h Local Quota Recovery Sparkline SVG** + exact next-recovery countdown in the `Économie` tab.
+  - **Live Streaming Feed** inside the Agent Inspector Dock (smart auto-scroll only when anchored at bottom).
+
 ## [10.0.0] - 2026-12-30
 
 ### Added
