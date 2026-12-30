@@ -1,5 +1,6 @@
 ﻿data/
+bin/
+rust-core/target/
 ui-src/node_modules/
 *.lock
 *.tmp
-
