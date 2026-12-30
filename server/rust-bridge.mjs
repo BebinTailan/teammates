@@ -350,6 +350,10 @@ class RustCoreBridge {
         return { removed: 0 };
       case "cache_stats":
         return { entries: 0, hits: 0, bytes: 0 };
+      case "cache_find_similar":
+        return { found: false };
+      case "simhash":
+        return { simhash: "0000000000000000", hamming: 64, jaccard: 0, polaritySafe: false };
       default:
         return {};
     }

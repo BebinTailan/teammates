@@ -15,7 +15,9 @@ import { buildRoleHeader, getCliDiscovery, resolveTierModel, runSingleCli } from
 import { rustCore } from "./rust-bridge.mjs";
 import {
   acquireSessionLease,
+  CACHE_DIR,
   defaultUsageStats,
+  estimateQuotaWeight,
   getHandle,
   isAgentInCooldown,
   loadLiveRun,
@@ -23,6 +25,7 @@ import {
   normalizeUsageStats,
   recordHistory,
   recordSavings,
+  redactSecrets,
   resolveEffectiveSessionId,
   sanitizeSessionId,
   saveLiveRun,
@@ -339,12 +342,136 @@ async function runPool(items, concurrency, workerFn) {
 }
 
 /**
- * Non-blocking async git status + Rust workspace scanner.
+ * Throttled live-streaming sink for a running worker node.
+ * Publishes first event immediately, throttles subsequent disk flushes (~250ms),
+ * caps preview to last 1,800 chars, and redacts any secrets before touching UI state.
+ */
+export function createNodeStreamSink(run, nodeId, baseLabel = "") {
+  let preview = "";
+  let activity = baseLabel;
+  let lastFlush = 0;
+  let timer = null;
+  let closed = false;
+
+  const flush = () => {
+    if (closed || !run.nodeStates?.[nodeId]) return;
+    lastFlush = Date.now();
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const cleanPrev = redactSecrets(preview);
+    run.nodeStates[nodeId] = {
+      ...run.nodeStates[nodeId],
+      liveActivity: activity,
+      livePreview: cleanPrev.length > 1800 ? `…${cleanPrev.slice(-1799)}` : cleanPrev,
+      streamUpdatedAt: lastFlush,
+    };
+    saveLiveRun(run);
+  };
+
+  const scheduleFlush = (immediate = false) => {
+    if (closed) return;
+    const elapsed = Date.now() - lastFlush;
+    if (immediate || lastFlush === 0 || elapsed >= 250) {
+      flush();
+    } else if (!timer) {
+      timer = setTimeout(flush, 250 - elapsed);
+    }
+  };
+
+  return {
+    onEvent(ev) {
+      if (closed || !ev) return;
+      if (ev.kind === "phase" && ev.label) {
+        activity = String(ev.label).slice(0, 64);
+        scheduleFlush(true);
+      } else if (ev.kind === "delta" && ev.text) {
+        preview += ev.text;
+        if (!activity || activity.startsWith("Connexion")) activity = "Streaming…";
+        scheduleFlush(false);
+      } else if (ev.kind === "replace" && ev.text) {
+        preview = ev.text;
+        activity = "Réponse reçue…";
+        scheduleFlush(true);
+      }
+    },
+    finish() {
+      closed = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (run.nodeStates?.[nodeId]) {
+        delete run.nodeStates[nodeId].livePreview;
+        delete run.nodeStates[nodeId].liveActivity;
+      }
+    },
+  };
+}
+
+/**
+ * Captures compact unified=2 git diff hunks (capped at 128 KiB, excluding lockfiles/binaries)
+ * so Rust BM25 packer prioritizes actively edited code (priority=2) and hashes diff content into workspaceFp.
+ */
+async function captureGitDiffHunksAsync(cwd) {
+  if (!cwd || !fs.existsSync(cwd)) return { hunks: [], diffHash: "clean" };
+  const runGit = (args) =>
+    new Promise((resolve) => {
+      try {
+        const child = spawn("git", args, { cwd, windowsHide: true });
+        let out = "";
+        const t = setTimeout(() => {
+          try {
+            child.kill();
+          } catch {
+            // ignore
+          }
+          resolve("");
+        }, 2500);
+        child.stdout.on("data", (d) => {
+          if (out.length < 131072) out += d.toString("utf8");
+        });
+        child.on("error", () => {
+          clearTimeout(t);
+          resolve("");
+        });
+        child.on("close", (code) => {
+          clearTimeout(t);
+          resolve(code === 0 ? out : "");
+        });
+      } catch {
+        resolve("");
+      }
+    });
+
+  let raw = await runGit(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=2", "HEAD", "--", ".", ":(exclude)*lock*", ":(exclude)*.min.*"]);
+  if (!raw.trim()) {
+    raw = await runGit(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=2", "--", ".", ":(exclude)*lock*", ":(exclude)*.min.*"]);
+  }
+  if (!raw.trim()) return { hunks: [], diffHash: "clean" };
+
+  const diffHash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12);
+  const files = raw.split(/^diff --git /m).filter((s) => s.trim());
+  const hunks = [];
+  for (const f of files.slice(0, 10)) {
+    const lines = f.split(/\r?\n/);
+    const header = lines[0] || "";
+    if (/Binary files|package-lock|yarn\.lock|Cargo\.lock|ui\/app\.html/i.test(header)) continue;
+    const chunk = `diff --git ${f.slice(0, 2200).trim()}`;
+    hunks.push({ id: `diff-${hunks.length}`, text: chunk, priority: 2 });
+  }
+  return { hunks, diffHash };
+}
+
+/**
+ * Non-blocking async git status + git diff hunks + Rust workspace scanner.
  */
 async function buildWorkspaceSnapshotAsync(cwd) {
-  if (!cwd || !fs.existsSync(cwd)) return { mapText: "", fingerprint: "none" };
-  const [scan, gitText] = await Promise.all([
+  if (!cwd || !fs.existsSync(cwd)) return { mapText: "", diffHunks: [], fingerprint: "none" };
+  const [scan, diffRes, gitText] = await Promise.all([
     rustCore.call("scan_workspace", { cwd, maxFiles: 180, maxDepth: 4 }),
+    captureGitDiffHunksAsync(cwd),
     new Promise((resolve) => {
       try {
         const child = spawn("git", ["status", "--short"], { cwd, windowsHide: true });
@@ -377,10 +504,118 @@ async function buildWorkspaceSnapshotAsync(cwd) {
   ]);
 
   const mapText = [scan?.compactMap || "", gitText].filter(Boolean).join("\n");
-  const gitHash = gitText ? crypto.createHash("sha256").update(gitText).digest("hex").slice(0, 8) : "clean";
   return {
     mapText,
-    fingerprint: `${scan?.fingerprint || "none"}-${gitHash}`,
+    diffHunks: diffRes.hunks,
+    fingerprint: `${scan?.fingerprint || "none"}-${diffRes.diffHash}`,
+  };
+}
+
+/**
+ * Zero-cost pre-flight mission estimator (ZERO CLI calls, ZERO quota reservations).
+ * Powers the live Bottom Quick-Composer cost chip and SimHash advisory detection.
+ */
+export async function estimateMissionPreflight({ project, prompt, context = "", cwd, execMode = null }) {
+  const cleanPrompt = String(prompt || "").trim();
+  if (!cleanPrompt) {
+    return {
+      inputTokens: 0,
+      outputTokensEstimate: 0,
+      compressionPct: 0,
+      claudeCallsExpected: 0,
+      chatgptCallsExpected: 0,
+      quotaUnits: { chatgpt: 0, claude: 0 },
+      cacheStatus: "none",
+      similarHit: null,
+      rationale: "",
+    };
+  }
+
+  const store = loadStore();
+  const stats = normalizeUsageStats(store.usageStats);
+  const claudeLiteOn = Boolean(project.claudeLite?.enabled) || project.loadStrategy === "claude_lite";
+  const route = await rustCore.call("route", {
+    prompt: cleanPrompt,
+    strategy: project.loadStrategy || "claude_lite",
+    claudeLiteEnabled: claudeLiteOn,
+    claudeMaxTier: project.claudeLite?.maxTier || "sonnet",
+    claudeMaxSharePct: project.claudeLite?.maxSharePct ?? 25,
+    chatgptPressurePct: stats.chatgpt.pressure5hPct || 0,
+    claudePressurePct: stats.claude.pressure5hPct || 0,
+    chatgptEnabled: Boolean(project.members.chatgpt),
+    claudeEnabled: Boolean(project.members.claude),
+    geminiEnabled: Boolean(project.members.gemini && !project.geminiZeroToken),
+    chatgptCooldown: isAgentInCooldown(store, "chatgpt"),
+    claudeCooldown: isAgentInCooldown(store, "claude"),
+    execMode: VALID_EXEC_MODES.includes(execMode) ? execMode : project.execMode || "auto",
+  });
+
+  const effectiveCwd = cwd || (project?.path && fs.existsSync(project.path) ? project.path : undefined);
+  const [promptEst, wsObj] = await Promise.all([
+    rustCore.call("estimate_tokens", { text: cleanPrompt, calibration: store.savings?.tokenCalibration || 1.0 }),
+    project.includeWorkspaceContext ? buildWorkspaceSnapshotAsync(effectiveCwd) : Promise.resolve({ mapText: "", diffHunks: [], fingerprint: "none" }),
+  ]);
+
+  const sections = [
+    ...(context ? [{ id: "user_ctx", text: context, priority: 2 }] : []),
+    ...wsObj.diffHunks,
+    ...(wsObj.mapText ? [{ id: "ws_map", text: wsObj.mapText, priority: 1 }] : []),
+  ];
+  const packed = await rustCore.call("pack_context", {
+    prompt: cleanPrompt,
+    maxTokens: Math.min(project.eco?.maxContextTokens || 2800, route?.recommendedContextBudgetTokens || 2800),
+    aggressiveness: project.eco?.compression || "balanced",
+    calibration: store.savings?.tokenCalibration || 1.0,
+    sections,
+  });
+
+  const targeted = detectTargetedSubAgent(cleanPrompt);
+  const claudeCalls = targeted
+    ? targeted.cluster === "claude"
+      ? 1
+      : 0
+    : route?.claudeAllowed
+      ? route.claudeMaxWorkers || 1
+      : 0;
+  const chatgptCalls = targeted
+    ? targeted.cluster === "chatgpt"
+      ? 1
+      : 0
+    : (route?.chatgptWorkers || 1) + (route?.juryMode === "lite_chatgpt" ? 1 : 0);
+
+  const perCallIn = (promptEst?.tokens || 20) + (packed?.packedTokens || 0) + 120;
+  const totalIn = perCallIn * Math.max(1, claudeCalls + chatgptCalls);
+  const estOutPerCall = route?.complexity === "high" ? 750 : route?.complexity === "medium" ? 450 : 250;
+  const totalOut = estOutPerCall * Math.max(1, claudeCalls + chatgptCalls);
+
+  const gptTier = resolveTierModel("chatgpt", "master", project, null, store);
+  const claudeTier = resolveTierModel("claude", "worker", project, null, store);
+  const gptUnits = Math.round(chatgptCalls * estimateQuotaWeight(gptTier.model || "gpt-6.3-astra", estOutPerCall) * 100) / 100;
+  const claudeUnits = Math.round(claudeCalls * estimateQuotaWeight(claudeTier.model || "haiku", Math.min(350, estOutPerCall)) * 100) / 100;
+
+  // Advisory SimHash L2 check (shadow mode — never auto-serves, just informs!)
+  let similarHit = null;
+  if (project.eco?.cacheEnabled !== false) {
+    const sim = await rustCore.call("cache_find_similar", {
+      cacheDir: CACHE_DIR,
+      provider: chatgptCalls > 0 ? "chatgpt" : "claude",
+      workspaceFp: wsObj.fingerprint,
+      prompt: cleanPrompt,
+    });
+    if (sim?.found) similarHit = sim;
+  }
+
+  return {
+    inputTokens: totalIn,
+    outputTokensEstimate: totalOut,
+    compressionPct: packed?.compressionPct || 0,
+    diffHunksIncluded: wsObj.diffHunks.length,
+    claudeCallsExpected: claudeCalls,
+    chatgptCallsExpected: chatgptCalls,
+    resolvedExecMode: route?.resolvedExecMode || "normal",
+    quotaUnits: { chatgpt: gptUnits, claude: claudeUnits },
+    similarHit,
+    rationale: route?.rationale || "",
   };
 }
 
@@ -743,8 +978,8 @@ export async function executeMultiSwarmMission({
     run.execMode = resolvedExecMode;
     run.routeDecision = routeDecision;
 
-    // Non-blocking Workspace Scan + Rust BM25 Context Budget Packing!
-    const wsObj = project.includeWorkspaceContext ? await buildWorkspaceSnapshotAsync(effectiveCwd) : { mapText: "", fingerprint: "none" };
+    // Non-blocking Workspace Scan + Git Diff Priority Hunks + Rust BM25 Context Budget Packing!
+    const wsObj = project.includeWorkspaceContext ? await buildWorkspaceSnapshotAsync(effectiveCwd) : { mapText: "", diffHunks: [], fingerprint: "none" };
     const ctxBudget = Math.min(
       project.eco?.maxContextTokens || 2800,
       routeDecision?.recommendedContextBudgetTokens || 2800
@@ -756,6 +991,7 @@ export async function executeMultiSwarmMission({
       calibration: store.savings?.tokenCalibration || 1.0,
       sections: [
         ...(context ? [{ id: "user_context", text: context, priority: 2 }] : []),
+        ...(wsObj.diffHunks || []),
         ...(wsObj.mapText ? [{ id: "workspace_map", text: wsObj.mapText, priority: 1 }] : []),
         ...(priorDigestPreview ? [{ id: "prior_board", text: priorDigestPreview, priority: 0 }] : []),
       ],
@@ -958,21 +1194,27 @@ export async function executeMultiSwarmMission({
         }
 
         setNodeStatus(run, subAgent.id, "working", { taskLabel: `${tierCfg.badge} · ${subAgent.role}` });
-        res = await runSingleCli(cluster, {
-          prompt: taskPrompt,
-          context: workerCtx,
-          contextHash: workerCtxHash,
-          workspaceFp: wsObj.fingerprint,
-          roleHeader: buildRoleHeader(cluster, project, subAgent),
-          cwd: effectiveCwd,
-          model: tierCfg.model,
-          effort: tierCfg.effort,
-          allowTools: project.allowReadTools && !subAgent.isJudge,
-          allowWrite: Boolean(project.allowWrite && !subAgent.isJudge),
-          cacheEnabled: project.eco?.cacheEnabled !== false,
-          cacheTtlSecs: project.eco?.cacheTtlSecs || 1800,
-          timeoutSec,
-        });
+        const streamSink = createNodeStreamSink(run, subAgent.id, `${tierCfg.badge}…`);
+        try {
+          res = await runSingleCli(cluster, {
+            prompt: taskPrompt,
+            context: workerCtx,
+            contextHash: workerCtxHash,
+            workspaceFp: wsObj.fingerprint,
+            roleHeader: buildRoleHeader(cluster, project, subAgent),
+            cwd: effectiveCwd,
+            model: tierCfg.model,
+            effort: tierCfg.effort,
+            allowTools: project.allowReadTools && !subAgent.isJudge,
+            allowWrite: Boolean(project.allowWrite && !subAgent.isJudge),
+            cacheEnabled: project.eco?.cacheEnabled !== false,
+            cacheTtlSecs: project.eco?.cacheTtlSecs || 1800,
+            onStreamEvent: (ev) => streamSink.onEvent(ev),
+            timeoutSec,
+          });
+        } finally {
+          streamSink.finish();
+        }
         res.tierBadge = res.cached
           ? `⚡ Cache · ${tierCfg.badge}`
           : res.modelFallbackFrom

@@ -36,6 +36,7 @@ import {
   createOrResumeSwarmRun,
   deactivateEdges,
   detectTaskDomains,
+  estimateMissionPreflight,
   executeDirectModelTurn,
   executeMultiSwarmMission,
   makeWorkerDef,
@@ -49,6 +50,7 @@ import { rustCore } from "./rust-bridge.mjs";
 import {
   CACHE_DIR,
   cloneDefaultMatrix,
+  computeQuotaRecoveryTimeline,
   deleteLiveRun,
   exportRunAsMarkdown,
   isAgentInCooldown,
@@ -98,6 +100,7 @@ export async function buildUiState(forceStatus = false, sessionId = null) {
     projects: store.projects,
     health: store.health,
     usageStats: normalizeUsageStats(store.usageStats),
+    quotaTimeline: computeQuotaRecoveryTimeline(store.usageStats),
     savings: normalizeSavingsLedger(store.savings),
     cacheStats: cacheStats || { entries: 0, hits: 0, bytes: 0 },
     rustEngine: rustCore.getTelemetry(),
@@ -208,8 +211,11 @@ export const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["get_telemetry", "clear_cache", "toggle_claude_lite", "export_session", "resume_stale"] },
+        action: { type: "string", enum: ["get_telemetry", "clear_cache", "toggle_claude_lite", "export_session", "resume_stale", "estimate_mission"] },
         session_id: { type: "string" },
+        prompt: { type: "string" },
+        context: { type: "string" },
+        exec_mode: { type: "string", enum: ["auto", "swarm", "normal", "direct"] },
         format: { type: "string", enum: ["markdown", "json"] },
         enabled: { type: "boolean" },
         cwd: { type: "string" },
@@ -393,6 +399,20 @@ export async function handleToolCall(name, args = {}) {
       return {
         content: [{ type: "text", text: exported }],
         structuredContent: { sessionId: sid, format: fmt, exported },
+      };
+    }
+
+    if (args.action === "estimate_mission") {
+      const est = await estimateMissionPreflight({
+        project,
+        prompt: args.prompt || "",
+        context: args.context || "",
+        cwd: args.cwd,
+        execMode: args.exec_mode || null,
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(est) }],
+        structuredContent: { estimate: est },
       };
     }
 

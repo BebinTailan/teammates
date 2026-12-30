@@ -779,6 +779,65 @@ export function getHandle(nodeId, run = null) {
   return slug.startsWith("@") ? slug : `@${slug}`;
 }
 
+export function redactSecrets(text) {
+  return String(text || "")
+    .replace(/\b(sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,})\b/g, "[REDACTED_KEY]")
+    .replace(/\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[REDACTED_GH_TOKEN]")
+    .replace(/\b(AIza[0-9A-Za-z\-_]{25,})\b/g, "[REDACTED_GOOGLE_KEY]")
+    .replace(/\b(AKIA[0-9A-Z]{16})\b/g, "[REDACTED_AWS_KEY]")
+    .replace(/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, "$1[REDACTED_TOKEN]")
+    .replace(/((?:API_KEY|SECRET|PASSWORD|TOKEN)\s*[=:]\s*["']?)[^\s"'\r\n]{10,}/gi, "$1[REDACTED]");
+}
+
+/**
+ * Computes a 30-point (10-min step) 5h recovery forecast sparkline from the 300 1-minute rolling buckets,
+ * plus exact next bucket expiration countdown ("Next local quota drop: +X.X u in Y min").
+ */
+export function computeQuotaRecoveryTimeline(usageStats) {
+  const norm = normalizeUsageStats(usageStats);
+  const nowMin = Math.floor(Date.now() / BUCKET_MS);
+  const out = {};
+
+  for (const provider of ["chatgpt", "claude"]) {
+    const buckets = norm[provider]?.buckets5h || {};
+    const entries = Object.entries(buckets)
+      .map(([mk, units]) => ({ mk: Number(mk), units: Number(units) || 0 }))
+      .filter((e) => Number.isFinite(e.mk) && e.units > 0)
+      .sort((a, b) => a.mk - b.mk);
+
+    const totalCurrent = Math.round(entries.reduce((s, e) => s + e.units, 0) * 10) / 10;
+    const points = [];
+    for (let step = 0; step <= 30; step++) {
+      const futureMin = nowMin + step * 10;
+      const cutoff = futureMin - 300;
+      const remaining = entries.filter((e) => e.mk > cutoff).reduce((s, e) => s + e.units, 0);
+      points.push(Math.round(remaining * 10) / 10);
+    }
+
+    let nextDropInMin = null;
+    let nextDropUnits = 0;
+    if (entries.length > 0) {
+      const oldest = entries[0];
+      const expireAt = oldest.mk + 300;
+      nextDropInMin = Math.max(1, expireAt - nowMin);
+      // Group any buckets expiring within the same 5-minute window
+      nextDropUnits = Math.round(
+        entries
+          .filter((e) => e.mk <= oldest.mk + 5)
+          .reduce((s, e) => s + e.units, 0) * 10
+      ) / 10;
+    }
+
+    out[provider] = {
+      totalCurrent,
+      nextDropInMin,
+      nextDropUnits,
+      points, // 31 points from t=0 to t=+300min (every 10 min)
+    };
+  }
+  return out;
+}
+
 export function exportRunAsMarkdown(run) {
   if (!run) return "# Teammates Session\n\n(Vide)";
   const lines = [
@@ -799,7 +858,7 @@ export function exportRunAsMarkdown(run) {
       .join(" · ");
     lines.push(`## #${m.seq} ${m.fromHandle}${m.toHandle ? ` → ${m.toHandle}` : ""}${meta ? ` (${meta})` : ""}`);
     if (m.title) lines.push(`*${m.title}*`);
-    lines.push("", m.content || "", "---", "");
+    lines.push("", redactSecrets(m.content || ""), "---", "");
   }
   return lines.join("\n");
 }

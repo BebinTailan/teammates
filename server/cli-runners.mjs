@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
   AGENT_LABELS,
   ALL_AGENTS,
@@ -23,6 +24,7 @@ import {
   normalizeUsageStats,
   recordCliUsage,
   recordSavings,
+  redactSecrets,
   releaseQuotaUnits,
   reserveQuotaUnits,
 } from "./store.mjs";
@@ -48,7 +50,7 @@ export function buildSubscriptionEnv() {
   return env;
 }
 
-export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_TIMEOUT_SEC } = {}) {
+export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, onLine = null } = {}) {
   return new Promise((resolve) => {
     const start = Date.now();
     const isCmdShim = IS_WIN && /\.(cmd|bat)$/i.test(binPath);
@@ -65,29 +67,56 @@ export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let lineBuf = "";
+    const decoder = new StringDecoder("utf8");
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killTree = () => {
       try {
-        child.kill("SIGTERM");
+        if (IS_WIN && child.pid) {
+          spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 2000 });
+        } else {
+          child.kill("SIGTERM");
+        }
       } catch {
-        // ignore
-      }
-      setTimeout(() => {
         try {
           child.kill("SIGKILL");
         } catch {
           // ignore
         }
-      }, 3000);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree();
     }, Math.max(5, timeoutSec) * 1000);
 
     child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString("utf8");
+      const text = decoder.write(chunk);
+      stdout += text;
+      if (onLine) {
+        lineBuf += text;
+        let idx;
+        while ((idx = lineBuf.indexOf("\n")) !== -1) {
+          const line = lineBuf.slice(0, idx).replace(/\r$/, "");
+          lineBuf = lineBuf.slice(idx + 1);
+          if (line.trim()) {
+            try {
+              onLine(line);
+            } catch {
+              // isolate callback errors
+            }
+          }
+        }
+      }
     });
 
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
+    });
+
+    child.stdin.on("error", () => {
+      // Ignore EPIPE when child exits early
     });
 
     child.on("error", (err) => {
@@ -104,6 +133,18 @@ export function spawnCli(binPath, args, { input = "", cwd, timeoutSec = DEFAULT_
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      const tail = decoder.end();
+      if (tail) {
+        stdout += tail;
+        lineBuf += tail;
+      }
+      if (onLine && lineBuf.trim()) {
+        try {
+          onLine(lineBuf.replace(/\r$/, ""));
+        } catch {
+          // ignore
+        }
+      }
       resolve({
         ok: !timedOut && code === 0,
         code: code ?? -1,
@@ -385,6 +426,7 @@ export async function askClaude({
   allowTools = false,
   allowWrite = false,
   timeoutSec = DEFAULT_TIMEOUT_SEC,
+  onStreamEvent = null,
   _retriedDefault = false,
 }) {
   const bin = resolveBinary("claude");
@@ -399,7 +441,10 @@ export async function askClaude({
 
   const isCmdShim = IS_WIN && /\.(cmd|bat)$/i.test(bin);
   const permMode = allowWrite ? "acceptEdits" : "plan";
-  const args = ["-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", permMode];
+  const useStreamJson = Boolean(onStreamEvent);
+  const args = useStreamJson
+    ? ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence", "--permission-mode", permMode]
+    : ["-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", permMode];
   if (allowWrite && cwd && fs.existsSync(cwd)) {
     args.push("--tools", "Read,Edit,Write,Glob,Grep");
   } else if (allowTools && cwd && fs.existsSync(cwd)) {
@@ -417,32 +462,72 @@ export async function askClaude({
   const reservedUnits = estimateQuotaWeight(model || "claude-sonnet-5-6", 500);
   reserveQuotaUnits("claude", reservedUnits);
 
+  let streamedText = "";
+  let finalResultJson = null;
+
+  const handleLine = useStreamJson
+    ? (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("{")) return;
+        try {
+          const ev = JSON.parse(trimmed);
+          if (ev.type === "stream_event" && ev.event?.type === "content_block_delta" && ev.event?.delta?.type === "text_delta" && ev.event.delta.text) {
+            streamedText += ev.event.delta.text;
+            onStreamEvent({ kind: "delta", text: redactSecrets(ev.event.delta.text) });
+          } else if (ev.type === "assistant" && Array.isArray(ev.message?.content)) {
+            const textPart = ev.message.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+            if (textPart && textPart.length > streamedText.length) {
+              streamedText = textPart;
+              onStreamEvent({ kind: "replace", text: redactSecrets(textPart) });
+            }
+          } else if (ev.type === "result") {
+            finalResultJson = ev;
+          }
+        } catch {
+          // ignore non-JSON line
+        }
+      }
+    : null;
+
   try {
-    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec });
+    if (onStreamEvent) onStreamEvent({ kind: "phase", label: "Connexion Claude…" });
+    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec, onLine: handleLine });
 
     const rawOut = res.stdout.trim();
-    let answer = rawOut;
-    let parsedJson = null;
+    let answer = streamedText || rawOut;
+    let parsedJson = finalResultJson;
     let usage = null;
-    if (rawOut.startsWith("{")) {
-      try {
-        parsedJson = JSON.parse(rawOut);
-        if (typeof parsedJson.result === "string") answer = parsedJson.result.trim();
-        const u = parsedJson.usage || {};
-        const inTok = Number(u.input_tokens) || 0;
-        const cacheTok = (Number(u.cache_creation_input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0);
-        const outTok = Number(u.output_tokens) || 0;
-        const actualModel = Object.keys(parsedJson.modelUsage || {})[0] || model || "claude-auto";
-        usage = {
-          inputTokens: inTok,
-          cachedTokens: cacheTok,
-          outputTokens: outTok,
-          totalTokens: inTok + cacheTok + outTok,
-          actualModel,
-        };
-      } catch {
-        // fallback to raw stdout
+
+    if (!parsedJson && rawOut.startsWith("{")) {
+      const lines = rawOut.split(/\r?\n/).reverse();
+      for (const l of lines) {
+        if (!l.trim().startsWith("{")) continue;
+        try {
+          const obj = JSON.parse(l.trim());
+          if (obj.type === "result" || typeof obj.result === "string") {
+            parsedJson = obj;
+            break;
+          }
+        } catch {
+          // ignore
+        }
       }
+    }
+
+    if (parsedJson) {
+      if (typeof parsedJson.result === "string" && parsedJson.result.trim()) answer = parsedJson.result.trim();
+      const u = parsedJson.usage || {};
+      const inTok = Number(u.input_tokens) || 0;
+      const cacheTok = (Number(u.cache_creation_input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0);
+      const outTok = Number(u.output_tokens) || 0;
+      const actualModel = Object.keys(parsedJson.modelUsage || {})[0] || model || "claude-auto";
+      usage = {
+        inputTokens: inTok,
+        cachedTokens: cacheTok,
+        outputTokens: outTok,
+        totalTokens: inTok + cacheTok + outTok,
+        actualModel,
+      };
     }
 
     if (!res.ok || parsedJson?.is_error) {
@@ -458,6 +543,7 @@ export async function askClaude({
           allowTools,
           allowWrite,
           timeoutSec,
+          onStreamEvent,
           _retriedDefault: true,
         });
         if (retry.ok) retry.modelFallbackFrom = model;
@@ -507,6 +593,7 @@ export async function askChatGPT({
   effort,
   allowWrite = false,
   timeoutSec = DEFAULT_TIMEOUT_SEC,
+  onStreamEvent = null,
   _retriedDefault = false,
 }) {
   const bin = resolveBinary("codex");
@@ -549,8 +636,43 @@ export async function askChatGPT({
   const reservedUnits = estimateQuotaWeight(model || defs.chatgpt.master, 600);
   reserveQuotaUnits("chatgpt", reservedUnits);
 
+  let usage = null;
+  let jsonMsgText = "";
+
+  const handleCodexLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) return;
+    try {
+      const ev = JSON.parse(trimmed);
+      if (ev.type === "turn.started" && onStreamEvent) {
+        onStreamEvent({ kind: "phase", label: "Réflexion Codex…" });
+      } else if (ev.type === "item.started" && onStreamEvent) {
+        const itype = ev.item?.type || "step";
+        const lbl = itype === "command_execution" ? "Inspection CLI…" : itype === "reasoning" ? "Raisonnement…" : "Rédaction…";
+        onStreamEvent({ kind: "phase", label: lbl });
+      } else if (ev.type === "item.completed" && ev.item?.type === "agent_message" && ev.item?.text) {
+        jsonMsgText = String(ev.item.text).trim();
+        if (onStreamEvent) onStreamEvent({ kind: "replace", text: redactSecrets(jsonMsgText) });
+      } else if (ev.type === "turn.completed" && ev.usage) {
+        const inTok = Number(ev.usage.input_tokens) || 0;
+        const cacheTok = Number(ev.usage.cached_input_tokens) || 0;
+        const outTok = (Number(ev.usage.output_tokens) || 0) + (Number(ev.usage.reasoning_output_tokens) || 0);
+        usage = {
+          inputTokens: Math.max(0, inTok - cacheTok),
+          cachedTokens: cacheTok,
+          outputTokens: outTok,
+          totalTokens: inTok + outTok,
+          actualModel: model || defs.chatgpt.master,
+        };
+      }
+    } catch {
+      // ignore non-JSON line
+    }
+  };
+
   try {
-    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec });
+    if (onStreamEvent) onStreamEvent({ kind: "phase", label: "Connexion Codex…" });
+    const res = await spawnCli(bin, args, { input: fullPrompt, cwd, timeoutSec, onLine: handleCodexLine });
 
     let answer = "";
     try {
@@ -560,32 +682,6 @@ export async function askChatGPT({
     } finally {
       try {
         if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
-      } catch {
-        // ignore
-      }
-    }
-
-    let usage = null;
-    let jsonMsgText = "";
-    for (const line of String(res.stdout || "").split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("{")) continue;
-      try {
-        const ev = JSON.parse(trimmed);
-        if (ev.type === "item.completed" && ev.item?.type === "agent_message" && ev.item?.text) {
-          jsonMsgText = String(ev.item.text).trim();
-        } else if (ev.type === "turn.completed" && ev.usage) {
-          const inTok = Number(ev.usage.input_tokens) || 0;
-          const cacheTok = Number(ev.usage.cached_input_tokens) || 0;
-          const outTok = (Number(ev.usage.output_tokens) || 0) + (Number(ev.usage.reasoning_output_tokens) || 0);
-          usage = {
-            inputTokens: Math.max(0, inTok - cacheTok),
-            cachedTokens: cacheTok,
-            outputTokens: outTok,
-            totalTokens: inTok + outTok,
-            actualModel: model || defs.chatgpt.master,
-          };
-        }
       } catch {
         // ignore
       }
@@ -605,6 +701,7 @@ export async function askChatGPT({
           effort,
           allowWrite,
           timeoutSec,
+          onStreamEvent,
           _retriedDefault: true,
         });
         if (retry.ok) retry.modelFallbackFrom = model;
@@ -713,6 +810,9 @@ export async function runSingleCli(provider, opts) {
           actualModel: res.usage?.actualModel || opts.model || provider,
           totalTokens: Number(res.usage?.totalTokens) || 0,
           ttlSecs: Number(opts.cacheTtlSecs) || 1800,
+          provider,
+          workspaceFp: opts.workspaceFp || "none",
+          prompt: opts.prompt || "",
         });
       }
     }
