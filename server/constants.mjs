@@ -6,13 +6,13 @@ const __dirname = path.dirname(__filename);
 
 export const PLUGIN_ROOT = path.resolve(__dirname, "..");
 export const SERVER_NAME = "teammates";
-export const SERVER_VERSION = "11.0.0";
+export const SERVER_VERSION = "11.1.0";
 export const DEFAULT_TIMEOUT_SEC = 110;
 export const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
 export const STATUS_CACHE_TTL_MS = 15 * 1000;
 export const MAX_HISTORY = 40;
 export const IS_WIN = process.platform === "win32";
-export const APP_URI = "ui://teammates/swarm-v11-0.html";
+export const APP_URI = "ui://teammates/swarm-v11-1.html";
 export const APP_HTML_PATH = process.env.TEAMMATES_APP_HTML || path.join(PLUGIN_ROOT, "ui", "app.html");
 
 export const ALL_AGENTS = ["gemini", "chatgpt", "claude"];

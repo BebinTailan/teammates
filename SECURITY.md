@@ -13,12 +13,16 @@ Teammates orchestrates local AI CLI tools (`claude`, `codex`) and optional local
    - In **`⚡ Auto` (`approvalMode: "auto"`)**, human approval is bypassed for speed.
 6. **Local Small-LLM Helper Loopback Restriction**: Custom Local LLM endpoints are strictly validated against `^https?://(127\.0\.0\.1|localhost)(:\d+)?` to prevent accidental data exfiltration to remote hosts.
 7. **Hardened Rust JSON Parser**: The zero-dependency Rust sidecar enforces strict payload size (`8 MiB`) and nesting depth (`32`) caps.
+8. **Strictly Opt-In Lifecycle Hooks (`hooks.json`)**: `on-stop.mjs` is disabled by default (`autoRelayOnStop: false`) and scoped strictly to active Teammates sessions so unrelated conversations are never interrupted or continued.
+9. **Closed-Schema Playbooks & Opt-In Verification Gate**: Repo playbooks (`.teammates/playbooks/*.json`) reject privilege-escalation keys (`allowWrite`, `verification`, `command`, `env`, `cwd`) and symlinks escaping the repository. Worktree verification executes only a strictly user-configured command and blocks with `WARN_SCRIPT_EDITED` when scripts/manifests change.
+10. **Non-Affiliation**: Teammates is an independent open-source plugin and is not affiliated with, endorsed by, or sponsored by Google, OpenAI, or Anthropic. See [`PRIVACY.md`](PRIVACY.md) for full data-flow disclosures.
 
 ## Supported Versions
 
 | Version | Supported |
 | :--- | :---: |
-| `10.x` | ✅ |
+| `11.x` | ✅ |
+| `10.x` | Security fixes only |
 | `< 10.0` | ❌ |
 
 ## Reporting a Vulnerability

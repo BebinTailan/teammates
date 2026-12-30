@@ -2,6 +2,19 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [11.1.0] - 2026-12-30
+
+### Added
+- **Antigravity Plugin Marketplace Readiness & Strict Validator (`scripts/validate-plugin.mjs`, `npm run validate`)**:
+  - Zero-dependency Marketplace pre-flight validator wired into cross-platform CI: verifies `plugin.json` schema/semver parity, 1:1 clean SVG logo, `mcp_config.json`, `hooks.json` dry-run, `skills/` & `agents/` frontmatter/enums, secret/path leak scan, and a live **Node-only zero-Cargo MCP stdio handshake smoke test** with space-containing `PLUGIN_DATA`.
+  - Added **[PRIVACY.md](PRIVACY.md)** (local `${PLUGIN_DATA}` inventory, retention/deletion, honest provider CLI disclosures) and **[docs/MARKETPLACE_SUBMISSION.md](docs/MARKETPLACE_SUBMISSION.md)** (listing metadata + 2-minute reviewer verification protocol).
+- **Original Trademark-Free 1:1 Geometric Emblem (`assets/logo.svg`)**:
+  - Replaced third-party trademarked logos in the plugin icon with a crisp original 128×128 geometric triad SVG (~10% safe padding, high contrast on light & dark themes).
+
+### Changed & Hardened
+- **Least-Privilege Opt-In `Stop` Hook (`scripts/on-stop.mjs`)**: disabled by default (`autoRelayOnStop: false`) and strictly scoped to active Teammates sessions so unrelated conversations always receive `{}` with zero side effects.
+- **Manifest, Skills, Agents & Rules Alignment**: upgraded `plugin.json` with structured `author`, `license`, `category`, `keywords`, and English `suggestedPrompts`; fixed `tab: "board"` → `tab: "swarm"` and `"auto"` model defaults across `skills/chatgpt`, `skills/claude`, `skills/teammates`, `agents/*`, and `rules/AGENTS.md`.
+
 ## [11.0.0] - 2026-12-30
 
 ### Added

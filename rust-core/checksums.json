@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "11.0.0",
+  "version": "11.1.0",
   "repo": "BebinTailan/teammates",
   "notes": "Repo-pinned SHA-256 checksums for prebuilt teammates-core release assets. Empty sha256 entries are populated by the release workflow before tagging; fetch-rust-core strictly refuses unpinned or mismatched downloads and falls back cleanly to local Cargo or JS.",
   "targets": {

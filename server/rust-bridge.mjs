@@ -14,6 +14,9 @@ const CORE_BIN_CANDIDATES = [
 ].filter(Boolean);
 
 function findRustBinaryInfo() {
+  if (process.env.TEAMMATES_FORCE_JS === "1") {
+    return { path: null, provenance: "js_fallback", integrityStatus: "forced_js" };
+  }
   const target = getTargetKey();
   // 1. Local / env / cargo candidates (reject if manifest pins a different SHA-256)
   for (const cand of CORE_BIN_CANDIDATES) {

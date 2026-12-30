@@ -21,12 +21,26 @@ const openaiInner = extractInnerSvg("openai.svg");
 const claudeColorInner = extractInnerSvg("claude-color.svg");
 const geminiMonoInner = extractInnerSvg("gemini.svg");
 
+// Original 1:1 geometric Teammates emblem (no third-party trademark glyphs, ~10% safe margin, high contrast on light & dark themes)
 const pluginLogoSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
-  <rect x="8" y="8" width="112" height="112" rx="28" fill="#0B0B0E" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
-  <path d="M64 36 L38 84 L90 84 Z" stroke="rgba(255,255,255,0.18)" stroke-width="1.4"/>
-  <g transform="translate(50, 18) scale(1.16)" fill="#0A84FF">${geminiMonoInner}</g>
-  <g transform="translate(20, 72) scale(1.12)" fill="#F5F5F7">${openaiInner}</g>
-  <g transform="translate(80, 72) scale(1.12)">${claudeColorInner}</g>
+  <defs>
+    <linearGradient id="tm-bg" x1="14" y1="12" x2="114" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141824"/>
+      <stop offset="100%" stop-color="#0A0C12"/>
+    </linearGradient>
+    <linearGradient id="tm-ring" x1="28" y1="24" x2="100" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A84FF"/>
+      <stop offset="52%" stop-color="#30D158"/>
+      <stop offset="100%" stop-color="#FF9F0A"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#tm-bg)" stroke="#2A3244" stroke-width="2"/>
+  <circle cx="64" cy="66" r="30" stroke="url(#tm-ring)" stroke-width="2.5" stroke-opacity="0.45"/>
+  <path d="M64 36 L38 82 L90 82 Z" stroke="#E5E9F2" stroke-opacity="0.32" stroke-width="2.2" stroke-linejoin="round"/>
+  <circle cx="64" cy="36" r="10.5" fill="#0A84FF" stroke="#0B0F1A" stroke-width="2.5"/>
+  <circle cx="38" cy="82" r="10.5" fill="#30D158" stroke="#0B0F1A" stroke-width="2.5"/>
+  <circle cx="90" cy="82" r="10.5" fill="#FF9F0A" stroke="#0B0F1A" stroke-width="2.5"/>
+  <circle cx="64" cy="66" r="5" fill="#F5F5F7"/>
 </svg>
 `;
 fs.mkdirSync(path.dirname(logoOutPath), { recursive: true });
