@@ -311,7 +311,14 @@ function generateHexSpiralSlots(count) {
   return slots;
 }
 
-const app = new App({ name: "Teammates", version: "10.0.0" }, {});
+const app = new App({ name: "Teammates", version: "10.1.0" }, {});
+
+const QUICK_PRESETS = [
+  { id: "analyze", label: "Analyser", prefix: "Analyse concise et risques clés : " },
+  { id: "diff", label: "Diff Review", prefix: "Revue ciblée du git diff courant (bugs, sécurité, perf) : " },
+  { id: "impl", label: "Implémenter", prefix: "Plan et implémentation concrète : " },
+  { id: "audit", label: "🛡 Audit Lite", prefix: "Audit chirurgical sécurité & invariants : " },
+];
 
 const state = {
   tab: "swarm", // "swarm" | "eco" | "config" | "traces"
@@ -330,6 +337,7 @@ const state = {
   projects: [],
   health: {},
   usageStats: null,
+  quotaTimeline: null,
   savings: {
     tokensSavedByCompression: 0,
     tokensSavedByCache: 0,
@@ -343,7 +351,7 @@ const state = {
     estimatedUsdSaved: 0,
   },
   cacheStats: { entries: 0, hits: 0, bytes: 0 },
-  rustEngine: { engine: "rust", version: "10.0.0", calls: 0, avgLatencyMs: 0 },
+  rustEngine: { engine: "rust", version: "10.1.0", calls: 0, avgLatencyMs: 0 },
   history: [],
   liveRun: null,
   status: null,
@@ -359,6 +367,11 @@ const state = {
   showCmdPalette: false,
   cmdPromptDraft: "",
   cmdSelectedPreset: "eco_audit",
+  quickDraft: "",
+  quickAcOpen: false,
+  quickAcIndex: 0,
+  quickSending: false,
+  preflightEstimate: null,
   newAgentCluster: "chatgpt",
   newAgentRole: "",
   newAgentModel: "auto",
@@ -376,9 +389,11 @@ const state = {
 };
 
 let pollTimeout = null;
-let pollBackoffMs = 950;
+let pollBackoffMs = 420;
 let replayInterval = null;
 let toastTimeout = null;
+let preflightTimer = null;
+let preflightReqSeq = 0;
 
 function showToast(text) {
   const el = document.getElementById("tm-toast");
@@ -546,8 +561,12 @@ function deriveSnapshot(run, project, cursorSeq) {
 
   if (isLive && run?.status === "running") {
     for (const [id, ns] of Object.entries(run.nodeStates || {})) {
-      if (workers[id] && (ns.status === "working" || ns.status === "thinking" || ns.status === "adapting")) workers[id].status = "working";
-      else if (workers[id] && ns.status === "relayed") workers[id].status = "relayed";
+      if (workers[id]) {
+        if (ns.liveActivity) workers[id].liveActivity = ns.liveActivity;
+        if (ns.livePreview) workers[id].livePreview = ns.livePreview;
+        if (ns.status === "working" || ns.status === "thinking" || ns.status === "adapting") workers[id].status = "working";
+        else if (ns.status === "relayed") workers[id].status = "relayed";
+      }
     }
     for (const ae of run.activeEdges || []) {
       if (ae.active && ae.from !== ae.to && rosterIds.has(ae.from) && rosterIds.has(ae.to)) {
@@ -597,17 +616,19 @@ function schedulePoll() {
         arguments: { session_id: state.sessionId || undefined },
       });
       if (res?.structuredContent) {
-        pollBackoffMs = 950;
+        pollBackoffMs = 420;
         const prevMsgLen = state.liveRun?.messages?.length || 0;
         const nextMsgLen = res.structuredContent.liveRun?.messages?.length || 0;
         const prevSt = state.liveRun?.status;
         const nextSt = res.structuredContent.liveRun?.status;
-        if (isRunning || nextMsgLen !== prevMsgLen || nextSt !== prevSt) {
+        const prevUpd = state.liveRun?.updatedAt;
+        const nextUpd = res.structuredContent.liveRun?.updatedAt;
+        if (isRunning || nextMsgLen !== prevMsgLen || nextSt !== prevSt || nextUpd !== prevUpd) {
           ingestPayload(res.structuredContent, true);
         }
       }
     } catch {
-      pollBackoffMs = Math.min(5000, Math.round(pollBackoffMs * 1.5));
+      pollBackoffMs = Math.min(4500, Math.round(pollBackoffMs * 1.5));
     } finally {
       schedulePoll();
     }
@@ -633,6 +654,7 @@ export function ingestPayload(sc, fromPoll = false) {
   }
   if (sc.health) state.health = sc.health;
   if (sc.usageStats) state.usageStats = sc.usageStats;
+  if (sc.quotaTimeline) state.quotaTimeline = sc.quotaTimeline;
   if (sc.savings) state.savings = sc.savings;
   if (sc.cacheStats) state.cacheStats = sc.cacheStats;
   if (sc.rustEngine) state.rustEngine = sc.rustEngine;
@@ -684,6 +706,16 @@ export function ingestPayload(sc, fromPoll = false) {
       const snap = deriveSnapshot(state.liveRun, project, state.replaySeq);
       slot.innerHTML = state.graphMode === "hive" ? renderHiveSvg(snap, project) : renderSpatialConstellationSvg(snap, project);
       bindCanvasNodeEvents();
+      // Patch live streaming box inside Inspector in-place (auto-scroll only if already at bottom!)
+      if (state.inspectedAgentId) {
+        const w = snap.workers[state.inspectedAgentId];
+        const streamBox = document.getElementById("ins-live-stream");
+        if (streamBox && w?.livePreview) {
+          const atBottom = streamBox.scrollHeight - streamBox.scrollTop - streamBox.clientHeight < 28;
+          streamBox.textContent = w.livePreview;
+          if (atBottom) streamBox.scrollTop = streamBox.scrollHeight;
+        }
+      }
     }
     return;
   }
@@ -819,6 +851,17 @@ function renderAgentInspectorSheet(project, snap) {
             </div>
           </div>
         </div>
+
+        ${
+          w.status === "working" && (w.livePreview || w.liveActivity)
+            ? `<div style="display:flex;flex-direction:column;gap:4px">
+                 <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--blue);font-weight:600">
+                   <span>⚡ ${escapeHtml(w.liveActivity || "Streaming en direct…")}</span>
+                 </div>
+                 <div id="ins-live-stream" class="live-stream-box">${escapeHtml(w.livePreview || "En attente du premier jeton…")}</div>
+               </div>`
+            : ""
+        }
 
         ${
           latestPost
@@ -964,13 +1007,15 @@ function renderSpatialConstellationSvg(snap, project) {
         w.status === "working" ? "var(--blue)" : w.status === "done" ? "var(--green)" : w.status === "relayed" ? "var(--amber)" : "var(--subtle)";
       const resolved = resolveExactAgentModelInfo(project, w);
       const modelSub =
-        w.status === "relayed"
-          ? "Pause 5h · Relais"
-          : resolved.isLite
-            ? `🛡 ${resolved.label}`
-            : resolved.isAuto
-              ? `Auto · ${resolved.label}`
-              : resolved.label;
+        w.status === "working" && w.liveActivity
+          ? `⚡ ${w.liveActivity}`
+          : w.status === "relayed"
+            ? "Pause 5h · Relais"
+            : resolved.isLite
+              ? `🛡 ${resolved.label}`
+              : resolved.isAuto
+                ? `Auto · ${resolved.label}`
+                : resolved.label;
       const tokStr = w.cached ? "⚡ Cache" : formatTok(w.lastTokens);
 
       return `
@@ -1084,6 +1129,74 @@ function renderPhaseTrack(snap) {
   `;
 }
 
+function getAtSuggestions() {
+  const base = [
+    { handle: "@all", desc: "Toute l'équipe" },
+    { handle: "@gpt-master", desc: "ChatGPT Master" },
+    { handle: "@claude-master", desc: "Claude (Mode Lite)" },
+  ];
+  const seen = new Set(base.map((x) => x.handle));
+  for (const m of state.roster) {
+    if (!seen.has(m.handle)) {
+      seen.add(m.handle);
+      base.push({ handle: m.handle, desc: m.role || m.name });
+    }
+  }
+  const m = state.quickDraft.match(/(?:^|\s)(@[a-z0-9_-]*)$/i);
+  if (!m) return [];
+  const q = m[1].toLowerCase();
+  return base.filter((b) => b.handle.toLowerCase().startsWith(q)).slice(0, 6);
+}
+
+function renderQuickComposer(project, snap) {
+  const est = state.preflightEstimate;
+  const suggestions = state.quickAcOpen ? getAtSuggestions() : [];
+  const estChip = est && est.inputTokens > 0
+    ? `≈ ${formatTok(est.inputTokens + est.outputTokensEstimate)} tok${est.compressionPct ? ` · 🗜 −${est.compressionPct}%` : ""}${est.diffHunksIncluded ? ` · ${est.diffHunksIncluded} diff` : ""} · ${est.claudeCallsExpected === 0 ? "🛡 Claude 0" : `Claude ${est.claudeCallsExpected}`}`
+    : project.claudeLite?.enabled
+      ? "🛡 Claude-Lite actif · tape @ pour cibler un agent"
+      : "Tape @ pour cibler un agent · Entrée pour envoyer";
+
+  return `
+    <div class="qc-dock">
+      ${
+        suggestions.length > 0
+          ? `<div class="qc-ac-menu" role="listbox">
+               ${suggestions
+                 .map(
+                   (s, i) => `
+                 <button class="qc-ac-item ${i === state.quickAcIndex ? "active" : ""}" data-qc-pick="${escapeHtml(s.handle)}">
+                   <strong>${escapeHtml(s.handle)}</strong>
+                   <span style="font-size:10.5px;color:var(--muted)">${escapeHtml(truncateText(s.desc, 22))}</span>
+                 </button>
+               `
+                 )
+                 .join("")}
+             </div>`
+          : ""
+      }
+      <div class="qc-presets">
+        ${QUICK_PRESETS.map((pr) => `<button class="qc-chip" data-qc-preset="${pr.id}">${escapeHtml(pr.label)}</button>`).join("")}
+        ${
+          est?.similarHit?.found
+            ? `<span class="ap-pill is-amber" style="height:20px;font-size:10.2px;margin-left:auto" title="SimHash L2 consultatif (aucune réutilisation aveugle)">⚡ Similaire ${est.similarHit.similarityPct}% en cache</span>`
+            : ""
+        }
+      </div>
+      <div class="qc-box">
+        <textarea id="qc-input" class="qc-input" rows="1" placeholder="Piloter le Swarm en direct (ex: @gpt-master analyse ce diff…) · ⌘K">${escapeHtml(state.quickDraft)}</textarea>
+        <button class="ap-send-btn" id="qc-send" ${snap.isRunning || state.quickSending ? "disabled" : ""} title="Envoyer au Swarm">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+        </button>
+      </div>
+      <div class="qc-meta">
+        <span id="qc-est-chip">${escapeHtml(estChip)}</span>
+        <span style="font-size:10.3px;color:var(--subtle)">Préflight local · 0 token</span>
+      </div>
+    </div>
+  `;
+}
+
 function renderSwarmTab(project, snap) {
   const ecoRep = state.liveRun?.ecoReport;
   return `
@@ -1150,14 +1263,36 @@ function renderSwarmTab(project, snap) {
 
       ${
         state.roster.length > 0
-          ? `<div class="zoom-dock">
+          ? `<div class="zoom-dock" style="bottom:112px">
                <button class="zoom-btn" id="zm-out" title="Dézoomer (-)">−</button>
                <button class="zoom-btn" id="zm-reset" style="width:auto;padding:0 7px;font-size:10.5px" title="Réinitialiser (0)">${Math.round(state.zoom * 100)}%</button>
                <button class="zoom-btn" id="zm-in" title="Zoomer (+)">＋</button>
              </div>`
           : ""
       }
+
+      ${renderQuickComposer(project, snap)}
     </div>
+  `;
+}
+
+function renderRecoverySparklineSvg(tl, strokeColor) {
+  const pts = Array.isArray(tl?.points) && tl.points.length > 1 ? tl.points : [0, 0];
+  const maxVal = Math.max(1, ...pts);
+  const w = 240;
+  const h = 38;
+  const coords = pts.map((v, i) => {
+    const x = (i / (pts.length - 1)) * w;
+    const y = h - 4 - (v / maxVal) * (h - 9);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const area = `M 0,${h} L ${coords.join(" L ")} L ${w},${h} Z`;
+  const line = `M ${coords.join(" L ")}`;
+  return `
+    <svg viewBox="0 0 ${w} ${h}" class="sparkline-svg" preserveAspectRatio="none" aria-label="Courbe récupération 5h">
+      <path d="${area}" fill="${strokeColor}" fill-opacity="0.14" />
+      <path d="${line}" fill="none" stroke="${strokeColor}" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
   `;
 }
 
@@ -1304,24 +1439,33 @@ function renderEcoTab(project) {
 
         <div class="ap-grid-2">
           ${[
-            { id: "chatgpt", name: "ChatGPT (Codex)", u: uGpt },
-            { id: "claude", name: "Claude (Code)", u: uClaude },
+            { id: "chatgpt", name: "ChatGPT (Quota local)", u: uGpt, tl: state.quotaTimeline?.chatgpt },
+            { id: "claude", name: "Claude (Quota local)", u: uClaude, tl: state.quotaTimeline?.claude },
           ]
             .map(
-              (g) => `
-            <div style="padding:11px 13px;border-radius:12px;background:var(--bg);border:1px solid var(--hairline);display:flex;flex-direction:column;gap:7px">
+              (g) => {
+                const clr = gaugeColor(g.u.pressure5hPct || 0);
+                const recovTxt =
+                  g.tl?.nextDropInMin
+                    ? `+${g.tl.nextDropUnits} u libérées dans ${g.tl.nextDropInMin} min`
+                    : "Quota local disponible (fenêtre vide)";
+                return `
+            <div style="padding:11px 13px;border-radius:12px;background:var(--bg);border:1px solid var(--hairline);display:flex;flex-direction:column;gap:6px">
               <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px">
                 <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600">${BRANDS[g.id]} ${g.name}</span>
-                <span style="color:${gaugeColor(g.u.pressure5hPct || 0)};font-weight:600">${g.u.pressure5hPct || 0}% · ${g.u.calls} appels</span>
+                <span style="color:${clr};font-weight:600">${g.u.pressure5hPct || 0}% · ${g.u.calls} appels</span>
               </div>
               <div class="meter-bar">
-                <div class="meter-fill" style="width:${Math.max(3, g.u.pressure5hPct || 0)}%;background:${gaugeColor(g.u.pressure5hPct || 0)}"></div>
+                <div class="meter-fill" style="width:${Math.max(3, g.u.pressure5hPct || 0)}%;background:${clr}"></div>
               </div>
-              <div style="font-size:11px;color:var(--muted)">
-                ${g.u.totalTokens.toLocaleString()} tok total · ${g.u.cachedTokens.toLocaleString()} prompt-cached${g.u.reservedUnits ? ` · ${g.u.reservedUnits}u en vol` : ""}
+              ${renderRecoverySparklineSvg(g.tl, clr)}
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:10.8px;color:var(--muted)">
+                <span>${escapeHtml(recovTxt)}</span>
+                <span>${g.u.cachedTokens.toLocaleString()} cached${g.u.reservedUnits ? ` · ${g.u.reservedUnits}u rés.` : ""}</span>
               </div>
             </div>
-          `
+          `;
+              }
             )
             .join("")}
         </div>
@@ -1853,9 +1997,149 @@ function stopReplayTimer() {
   state.replayPlaying = false;
 }
 
+function schedulePreflightEstimate(project) {
+  clearTimeout(preflightTimer);
+  const txt = state.quickDraft.trim();
+  if (txt.length < 4) {
+    state.preflightEstimate = null;
+    const chip = document.getElementById("qc-est-chip");
+    if (chip) chip.textContent = project.claudeLite?.enabled ? "🛡 Claude-Lite actif · tape @ pour cibler un agent" : "Tape @ pour cibler un agent · Entrée pour envoyer";
+    return;
+  }
+  const mySeq = ++preflightReqSeq;
+  preflightTimer = setTimeout(async () => {
+    try {
+      const res = await app.callServerTool({
+        name: "teammates_eco_control",
+        arguments: {
+          action: "estimate_mission",
+          session_id: state.sessionId || undefined,
+          prompt: txt,
+          cwd: project.path || undefined,
+        },
+      });
+      if (mySeq !== preflightReqSeq) return; // Discard stale preflight!
+      const est = res?.structuredContent?.estimate;
+      if (est) {
+        state.preflightEstimate = est;
+        const chip = document.getElementById("qc-est-chip");
+        if (chip) {
+          chip.textContent = `≈ ${formatTok(est.inputTokens + est.outputTokensEstimate)} tok${est.compressionPct ? ` · 🗜 −${est.compressionPct}%` : ""}${est.diffHunksIncluded ? ` · ${est.diffHunksIncluded} diff` : ""} · ${est.claudeCallsExpected === 0 ? "🛡 Claude 0" : `Claude ${est.claudeCallsExpected}`}`;
+        }
+      }
+    } catch {
+      // ignore preflight errors silently
+    }
+  }, 300);
+}
+
+async function submitQuickComposer(project) {
+  const prompt = state.quickDraft.trim();
+  if (!prompt || state.quickSending) return;
+  state.quickSending = true;
+  state.quickDraft = "";
+  state.quickAcOpen = false;
+  state.preflightEstimate = null;
+  showToast("Mission envoyée au Swarm…");
+  render();
+  try {
+    await callTool("teammates_swarm_run", {
+      session_id: state.sessionId || undefined,
+      prompt,
+      cwd: project.path || undefined,
+      async_ui: true,
+    });
+  } finally {
+    state.quickSending = false;
+    render();
+  }
+}
+
 function bindEvents(project, snap) {
   bindCanvasNodeEvents();
   bindTraceItemButtons(document);
+
+  // Quick-Composer bindings
+  const qcInput = document.getElementById("qc-input");
+  qcInput?.addEventListener("input", (e) => {
+    state.quickDraft = e.target.value;
+    const hasAt = /(?:^|\s)@[a-z0-9_-]*$/i.test(state.quickDraft);
+    if (hasAt !== state.quickAcOpen) {
+      state.quickAcOpen = hasAt;
+      state.quickAcIndex = 0;
+      render();
+      const ref = document.getElementById("qc-input");
+      if (ref) {
+        ref.focus();
+        ref.setSelectionRange(ref.value.length, ref.value.length);
+      }
+    }
+    schedulePreflightEstimate(project);
+  });
+  qcInput?.addEventListener("keydown", (e) => {
+    if (state.quickAcOpen) {
+      const sugs = getAtSuggestions();
+      if (e.key === "ArrowDown" && sugs.length) {
+        e.preventDefault();
+        state.quickAcIndex = (state.quickAcIndex + 1) % sugs.length;
+        render();
+        document.getElementById("qc-input")?.focus();
+        return;
+      }
+      if (e.key === "ArrowUp" && sugs.length) {
+        e.preventDefault();
+        state.quickAcIndex = (state.quickAcIndex - 1 + sugs.length) % sugs.length;
+        render();
+        document.getElementById("qc-input")?.focus();
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && sugs.length) {
+        e.preventDefault();
+        const pick = sugs[state.quickAcIndex] || sugs[0];
+        state.quickDraft = state.quickDraft.replace(/(^|\s)@[a-z0-9_-]*$/i, `$1${pick.handle} `);
+        state.quickAcOpen = false;
+        render();
+        const ref = document.getElementById("qc-input");
+        if (ref) {
+          ref.focus();
+          ref.setSelectionRange(ref.value.length, ref.value.length);
+        }
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitQuickComposer(project);
+    }
+  });
+  document.getElementById("qc-send")?.addEventListener("click", () => submitQuickComposer(project));
+  document.querySelectorAll("[data-qc-pick]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const h = el.getAttribute("data-qc-pick");
+      state.quickDraft = state.quickDraft.replace(/(^|\s)@[a-z0-9_-]*$/i, `$1${h} `);
+      state.quickAcOpen = false;
+      render();
+      const ref = document.getElementById("qc-input");
+      if (ref) {
+        ref.focus();
+        ref.setSelectionRange(ref.value.length, ref.value.length);
+      }
+    });
+  });
+  document.querySelectorAll("[data-qc-preset]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const pr = QUICK_PRESETS.find((x) => x.id === el.getAttribute("data-qc-preset"));
+      if (!pr) return;
+      state.quickDraft = pr.prefix + state.quickDraft;
+      render();
+      const ref = document.getElementById("qc-input");
+      if (ref) {
+        ref.focus();
+        ref.setSelectionRange(ref.value.length, ref.value.length);
+      }
+      schedulePreflightEstimate(project);
+    });
+  });
 
   document.querySelectorAll("[data-switch-tab]").forEach((el) => {
     el.addEventListener("click", () => {

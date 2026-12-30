@@ -510,6 +510,117 @@ html, body {
   z-index: 100;
 }
 .toast.show { opacity: 1; }
+
+/* Bottom Live Quick-Composer Dock (Swarm Tab) */
+.qc-dock {
+  flex-shrink: 0;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--hairline);
+  background: var(--glass);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: relative;
+  z-index: 22;
+}
+.qc-presets {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.qc-chip {
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--muted);
+  font: 500 10.6px/1 inherit;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.qc-chip:hover { color: var(--fg); border-color: var(--hairline-strong); background: var(--surface-2); }
+.qc-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--hairline-strong);
+  transition: border-color 0.14s;
+}
+.qc-box:focus-within { border-color: var(--blue); }
+.qc-input {
+  all: unset;
+  flex: 1;
+  min-height: 20px;
+  max-height: 76px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 12.5px/1.45 inherit;
+  color: var(--fg);
+}
+.qc-input::placeholder { color: var(--subtle); }
+.qc-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 10.8px;
+  color: var(--muted);
+}
+.qc-ac-menu {
+  position: absolute;
+  left: 12px;
+  bottom: calc(100% + 4px);
+  min-width: 210px;
+  max-width: 300px;
+  border-radius: 12px;
+  background: var(--glass-solid);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-sheet);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+.qc-ac-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: 500 11.8px inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.qc-ac-item:hover, .qc-ac-item.active { background: var(--blue-tint); color: var(--blue); }
+
+/* Live Stream Box in Inspector */
+.live-stream-box {
+  max-height: 170px;
+  overflow-y: auto;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--blue-tint);
+  border: 1px solid rgba(10, 132, 255, 0.35);
+  font: 11.8px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sparkline-svg { width: 100%; height: 42px; display: block; margin-top: 2px; }
 `;
 
 const html = `<!doctype html>
