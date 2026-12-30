@@ -10,6 +10,7 @@ import {
   DOMAINS,
   ECO_DEFAULTS,
   FIVE_HOURS_MS,
+  LOCAL_LLM_DEFAULTS,
   MAX_HISTORY,
   QUOTA_COOLDOWN_MS,
   SUBAGENTS,
@@ -119,6 +120,20 @@ export function sanitizeEcoConfig(raw, fallback = ECO_DEFAULTS) {
   };
 }
 
+export function sanitizeLocalLlmConfig(raw, fallback = LOCAL_LLM_DEFAULTS) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const base = fallback || LOCAL_LLM_DEFAULTS;
+  const ep = String(src.endpoint ?? base.endpoint ?? "http://127.0.0.1:1234/v1").trim();
+  const safeEp = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(ep) ? ep : "http://127.0.0.1:1234/v1";
+  return {
+    enabled: typeof src.enabled === "boolean" ? src.enabled : (base.enabled ?? false),
+    endpoint: safeEp,
+    model: String(src.model ?? base.model ?? "auto").trim().slice(0, 80) || "auto",
+    useForSummaries: typeof src.useForSummaries === "boolean" ? src.useForSummaries : (base.useForSummaries ?? true),
+    useForDebateRollup: typeof src.useForDebateRollup === "boolean" ? src.useForDebateRollup : (base.useForDebateRollup ?? true),
+  };
+}
+
 export function defaultProject(name = "Global", projectPath = "") {
   return {
     id: crypto.randomUUID(),
@@ -151,8 +166,11 @@ export function defaultProject(name = "Global", projectPath = "") {
     },
     effort: "medium",
     loadStrategy: "claude_lite",
+    approvalMode: "auto", // "auto" | "gate" (Human-in-the-Loop validation before CLI execution)
+    worktreeMode: false, // Isolated parallel Git worktrees when allowWrite is ON
     claudeLite: { ...CLAUDE_LITE_DEFAULTS },
     eco: { ...ECO_DEFAULTS },
+    localLlm: { ...LOCAL_LLM_DEFAULTS },
     failover: true,
     failoverOrder: ["chatgpt", "gemini", "claude"],
     crossReview: true,
@@ -268,8 +286,15 @@ export function sanitizeProject(proj, existing = null) {
         : base.selectedTarget || { id: "team:auto", group: "team", provider: "team", model: "auto", label: "Teammates Auto", effort },
     effort,
     loadStrategy,
+    approvalMode: ["auto", "gate"].includes(proj.approvalMode)
+      ? proj.approvalMode
+      : ["auto", "gate"].includes(base.approvalMode)
+        ? base.approvalMode
+        : "auto",
+    worktreeMode: typeof proj.worktreeMode === "boolean" ? proj.worktreeMode : (base.worktreeMode ?? false),
     claudeLite,
     eco: sanitizeEcoConfig(proj.eco, base.eco),
+    localLlm: sanitizeLocalLlmConfig(proj.localLlm, base.localLlm),
     failover: typeof proj.failover === "boolean" ? proj.failover : (base.failover ?? true),
     failoverOrder,
     crossReview: typeof proj.crossReview === "boolean" ? proj.crossReview : (base.crossReview ?? true),

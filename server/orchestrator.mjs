@@ -12,7 +12,9 @@ import {
   VALID_EXEC_MODES,
 } from "./constants.mjs";
 import { buildRoleHeader, getCliDiscovery, resolveTierModel, runSingleCli } from "./cli-runners.mjs";
+import { extractCrispSummary, summarizeWithLocalLlm } from "./local-llm.mjs";
 import { rustCore } from "./rust-bridge.mjs";
+import { applyWorktreeToRepo, captureWorktreeDiff, createIsolatedWorktree, discardWorktree, isGitRepo } from "./worktree.mjs";
 import {
   acquireSessionLease,
   CACHE_DIR,
@@ -207,10 +209,10 @@ export function planDynamicRoster({ prompt, project, store, resolvedExecMode, re
     if (out.length > 0) return out;
   }
 
-  // 3. NORMAL mode: 1 Master per active AI, offloading Claude if Claude-Lite marks task low-complexity
-  if (resolvedExecMode === "normal") {
+  // 3. NORMAL / DEBATE mode: 1 Master per active AI, offloading Claude if Claude-Lite marks task low-complexity
+  if (resolvedExecMode === "normal" || resolvedExecMode === "debate") {
     const chosenClusters = activeClusters.filter((cl) => {
-      if (cl === "claude" && claudeLiteOn && !claudeAllowed && activeClusters.includes("chatgpt")) {
+      if (cl === "claude" && claudeLiteOn && !claudeAllowed && resolvedExecMode !== "debate" && activeClusters.includes("chatgpt")) {
         recordSavings({ claudeCallsOffloaded: 1, claudeLiteTokens: 1800 });
         return false;
       }
@@ -220,6 +222,7 @@ export function planDynamicRoster({ prompt, project, store, resolvedExecMode, re
       makeWorkerDef(cluster, SPECIALTY_POOL[cluster][0], 0, {
         isMaster: true,
         isJudge: false,
+        role: resolvedExecMode === "debate" ? "Vote & Position (Débat Éco)" : SPECIALTY_POOL[cluster][0].role,
         view: cluster === "gemini" ? geminiView : "",
       })
     );
@@ -792,12 +795,7 @@ export function pushRunEvent(
         run.ecoReport.sessionSavedTokens = (run.ecoReport.sessionSavedTokens || 0) + isoBonus + Math.round(cachedTok * 0.9);
       }
     }
-    const cleanNote = String(content || title || "")
-      .replace(/^(?:@[a-z0-9_-]+\s+)+/i, "")
-      .replace(/[#*`>\n]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 140);
+    const cleanNote = extractCrispSummary(content || title || "", 125);
     run.messages.push({
       id: crypto.randomUUID(),
       seq,
@@ -913,6 +911,56 @@ export function buildPriorBoardDigest(run) {
   );
 }
 
+export function parseDebateBallot(rawText, handle, cluster) {
+  const txt = String(rawText || "").trim();
+  const match = txt.match(/\{[\s\S]*?"vote"[\s\S]*?\}/);
+  if (match) {
+    try {
+      const p = JSON.parse(match[0]);
+      const rawVote = String(p.vote || "HYBRID").toUpperCase();
+      const vote = ["PRO", "CON", "HYBRID"].includes(rawVote) ? rawVote : "HYBRID";
+      const conf = Math.max(1, Math.min(10, Math.round(Number(p.confidence) || 7)));
+      return {
+        handle,
+        cluster,
+        vote,
+        confidence: conf,
+        stance: String(p.stance || p.summary || "").trim().slice(0, 120),
+        pros: String(p.pros || "").trim().slice(0, 140),
+        risk: String(p.risk || "").trim().slice(0, 140),
+      };
+    } catch {
+      // fall through
+    }
+  }
+  const vote = /\b(CON|NON|CONTRE|REJECT)\b/i.test(txt) ? "CON" : /\b(PRO|OUI|POUR|APPROVE)\b/i.test(txt) ? "PRO" : "HYBRID";
+  return {
+    handle,
+    cluster,
+    vote,
+    confidence: 7,
+    stance: extractCrispSummary(txt, 115),
+    pros: "",
+    risk: "",
+  };
+}
+
+export function aggregateDebateBoard(topic, ballots) {
+  const counts = { PRO: 0, CON: 0, HYBRID: 0 };
+  for (const b of ballots) counts[b.vote] = (counts[b.vote] || 0) + 1;
+  const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const majorityVote = sorted[0]?.[0] || "HYBRID";
+  const topCount = sorted[0]?.[1] || 0;
+  const consensusPct = ballots.length > 0 ? Math.round((topCount * 100) / ballots.length) : 0;
+  return {
+    topic: String(topic || "").slice(0, 120),
+    majorityVote,
+    consensusPct,
+    counts,
+    ballots,
+  };
+}
+
 export async function executeMultiSwarmMission({
   project,
   prompt,
@@ -926,6 +974,7 @@ export async function executeMultiSwarmMission({
   timeoutSec = DEFAULT_TIMEOUT_SEC,
   existingRun = null,
   isBackground = false,
+  bypassGate = false,
 }) {
   const sidLock = sanitizeSessionId(sessionId || existingRun?.sessionId) || `disc-${crypto.randomUUID().slice(0, 8)}`;
   const ownerTag = crypto.randomUUID().slice(0, 8);
@@ -968,7 +1017,8 @@ export async function executeMultiSwarmMission({
 
     const primaryDomain = routeDecision?.primaryDomain || detectTaskDomains(prompt)[0];
     const secondaryDomain = routeDecision?.secondaryDomain || detectTaskDomains(prompt)[1];
-    const resolvedExecMode = routeDecision?.resolvedExecMode || "normal";
+    const isDebateMode = execModeOverride === "debate" || project.execMode === "debate" || project.mode === "debate";
+    const resolvedExecMode = isDebateMode ? "debate" : routeDecision?.resolvedExecMode || "normal";
 
     const geminiZero =
       Boolean(project.geminiZeroToken) ||
@@ -1113,7 +1163,35 @@ export async function executeMultiSwarmMission({
 
     const geminiWorkers = plannedRoster.filter((w) => w.cluster === "gemini");
     const cliExecWorkers = plannedRoster.filter((w) => w.cluster !== "gemini" && !w.isJudge);
-    const cliJudgeWorkers = plannedRoster.filter((w) => w.cluster !== "gemini" && w.isJudge);
+    const cliJudgeWorkers = isDebateMode ? [] : plannedRoster.filter((w) => w.cluster !== "gemini" && w.isJudge);
+
+    // HUMAN-IN-THE-LOOP APPROVAL GATE (when approvalMode === "gate" and not yet approved)
+    if (project.approvalMode === "gate" && !bypassGate && cliExecWorkers.length > 0) {
+      const estTokens = (packedCtx?.packedTokens || 0) + Math.ceil(prompt.length / 4) * cliExecWorkers.length;
+      run.status = "awaiting_approval";
+      run.phase = "gate";
+      run.pendingGate = {
+        prompt,
+        context,
+        geminiView,
+        requestedWorkers: plannedRoster,
+        cwd: effectiveCwd || "",
+        execMode: resolvedExecMode,
+        estimatedTokens: estTokens,
+        claudeWorkers: cliExecWorkers.filter((w) => w.cluster === "claude").length,
+        chatgptWorkers: cliExecWorkers.filter((w) => w.cluster === "chatgpt").length,
+        worktreeActive: Boolean(project.worktreeMode && project.allowWrite && isGitRepo(effectiveCwd)),
+        createdAt: new Date().toISOString(),
+      };
+      setNodeStatus(run, coordNode.id, "waiting", { taskLabel: "✋ En attente de validation" });
+      saveLiveRun(run);
+      return {
+        run,
+        reportText: `✋ **Validation requise** (${plannedRoster.length} agents prêts · ~${estTokens} tok · Mode \`${resolvedExecMode}\`). Clique sur **Approuver & Lancer** ou **Passer en Auto** dans le panneau Teammates.`,
+        allCliFailed: false,
+      };
+    }
+    delete run.pendingGate;
 
     const countSummary = ALL_AGENTS.map((a) => {
       const n = plannedRoster.filter((w) => w.cluster === a).length;
@@ -1227,6 +1305,11 @@ export async function executeMultiSwarmMission({
 
         setNodeStatus(run, subAgent.id, "working", { taskLabel: `${tierCfg.badge} · ${subAgent.role}` });
         const streamSink = createNodeStreamSink(run, subAgent.id, `${tierCfg.badge}…`);
+        // Optional Isolated Git Worktree when worktreeMode + allowWrite are enabled on a Git repo
+        let activeWt = null;
+        if (project.worktreeMode && project.allowWrite && !subAgent.isJudge && isGitRepo(effectiveCwd)) {
+          activeWt = createIsolatedWorktree(effectiveCwd, subAgent.handle);
+        }
         try {
           res = await runSingleCli(cluster, {
             prompt: taskPrompt,
@@ -1234,11 +1317,11 @@ export async function executeMultiSwarmMission({
             contextHash: workerCtxHash,
             workspaceFp: wsObj.fingerprint,
             roleHeader: buildRoleHeader(cluster, project, subAgent),
-            cwd: effectiveCwd,
+            cwd: activeWt ? activeWt.wtPath : effectiveCwd,
             model: tierCfg.model,
-            effort: tierCfg.effort,
-            allowTools: project.allowReadTools && !subAgent.isJudge,
-            allowWrite: Boolean(project.allowWrite && !subAgent.isJudge),
+            effort: isDebateMode ? "low" : tierCfg.effort,
+            allowTools: project.allowReadTools && !subAgent.isJudge && !isDebateMode,
+            allowWrite: Boolean(project.allowWrite && !subAgent.isJudge && !isDebateMode),
             cacheEnabled: project.eco?.cacheEnabled !== false,
             cacheTtlSecs: project.eco?.cacheTtlSecs || 1800,
             onStreamEvent: (ev) => streamSink.onEvent(ev),
@@ -1246,6 +1329,23 @@ export async function executeMultiSwarmMission({
           });
         } finally {
           streamSink.finish();
+          if (activeWt) {
+            const diffInfo = captureWorktreeDiff(activeWt);
+            if (diffInfo.hasChanges) {
+              run.worktrees = Array.isArray(run.worktrees) ? run.worktrees : [];
+              run.worktrees.push({
+                ...activeWt,
+                status: "ready",
+                stat: diffInfo.stat,
+                files: diffInfo.files,
+                patch: diffInfo.patch,
+                fullPatchLength: diffInfo.fullPatchLength,
+              });
+              saveLiveRun(run);
+            } else {
+              discardWorktree(activeWt);
+            }
+          }
         }
         res.tierBadge = res.cached
           ? `⚡ Cache · ${tierCfg.badge}`
@@ -1297,7 +1397,13 @@ export async function executeMultiSwarmMission({
 
     const workRecords = await runPool(cliExecWorkers, 3, async (w) => {
       const focusLine = w.task ? `Périmètre précis : ${w.task}.` : `Focus : ${w.role}.`;
-      const wPrompt = `${prompt.trim()}\n\n[${w.handle} (${w.name}) — ${focusLine} Concis, dense, zéro redondance.]`;
+      const wPrompt = isDebateMode
+        ? [
+            `[MODE DÉBAT ÉCO — max 100 mots] Sujet à trancher :\n${prompt.trim()}`,
+            `Donne ta position franche en 1 seul objet JSON valide strict (aucun blabla hors JSON) :`,
+            `{"vote":"PRO|CON|HYBRID","confidence":8,"stance":"position en 1 phrase","pros":"atout majeur","risk":"risque critique"}`,
+          ].join("\n")
+        : `${prompt.trim()}\n\n[${w.handle} (${w.name}) — ${focusLine} Concis, dense, zéro redondance.]`;
       const res = await callClusterSubAgent(w.cluster, w, wPrompt, geminiCtxNote);
       const effectiveWorker = res.relayedByWorker || w;
       const peerJudge = cliJudgeWorkers.find((j) => j.cluster !== effectiveWorker.cluster) || cliJudgeWorkers[0] || coordNode;
@@ -1317,6 +1423,17 @@ export async function executeMultiSwarmMission({
           usage: res.usage,
           cached: res.cached,
         });
+        // Optional 0-quota Local Small-LLM summary enrichment (non-blocking)
+        if (project.localLlm?.enabled && project.localLlm?.useForSummaries && seq) {
+          const msgRef = run.messages.find((m) => m.seq === seq);
+          if (msgRef) {
+            const crisp = await summarizeWithLocalLlm(res.text, project.localLlm, 120);
+            if (crisp) {
+              msgRef.note = crisp;
+              saveLiveRun(run);
+            }
+          }
+        }
       } else {
         if (res.errorKind?.startsWith("quota")) relayedFrom.add(w.cluster);
         pushRunEvent(run, {
@@ -1457,12 +1574,27 @@ export async function executeMultiSwarmMission({
       updatePlanThread(run, "t-jury", "done");
     }
 
-    // PHASE 5: Final Convergence
+    // PHASE 5: Final Convergence (or Zero-Extra-Token Eco Debate Rollup!)
     run.phase = "converge";
     const allCliFailed = cliExecWorkers.length > 0 && okRecords.length === 0;
     let finalSynthesis = "";
 
-    if (!allCliFailed && effectiveLeader !== "gemini" && okRecords.length >= 2) {
+    if (isDebateMode) {
+      const ballots = [];
+      for (const gw of geminiWorkers) {
+        const vText = (gw.view || (gw === geminiWorkers[0] ? geminiView : "") || "").trim();
+        if (vText) ballots.push(parseDebateBallot(vText, gw.handle, "gemini"));
+      }
+      for (const r of okRecords) {
+        ballots.push(parseDebateBallot(r.res.text, r.worker.handle, r.worker.cluster));
+      }
+      run.debateBoard = aggregateDebateBoard(prompt, ballots);
+      if (project.localLlm?.enabled && project.localLlm?.useForDebateRollup && ballots.length > 0) {
+        const rawRollup = ballots.map((b) => `${b.handle} (${b.vote}, ${b.confidence}/10): ${b.stance} | Risk: ${b.risk}`).join("\n");
+        run.debateBoard.localSummary = await summarizeWithLocalLlm(rawRollup, project.localLlm, 150);
+      }
+      recordSavings({ claudeLiteTokens: 2200 }); // Saved full multi-round debate synthesis!
+    } else if (!allCliFailed && effectiveLeader !== "gemini" && okRecords.length >= 2) {
       const leadNode = roster.find((s) => s.cluster === effectiveLeader && s.isMaster) || okRecords[0].worker;
       if (!(leadNode.cluster === "claude" && claudeLiteOn)) {
         pushRunEvent(run, { phase: "converge", from: leadNode.id, to: coordNode.id, kind: "converge", title: "", content: "", activateEdge: true });

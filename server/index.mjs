@@ -46,7 +46,9 @@ import {
   rankClustersForDomain,
   setNodeStatus,
 } from "./orchestrator.mjs";
+import { probeLocalLlmServers } from "./local-llm.mjs";
 import { rustCore } from "./rust-bridge.mjs";
+import { applyWorktreeToRepo, discardWorktree } from "./worktree.mjs";
 import {
   CACHE_DIR,
   cloneDefaultMatrix,
@@ -80,10 +82,12 @@ function sendJson(obj) {
 export async function buildUiState(forceStatus = false, sessionId = null) {
   const discovery = getCliDiscovery(forceStatus);
   const store = loadStore();
-  const [status, cacheStats, rustPing] = await Promise.all([
+  const activeProj = store.projects.find((p) => p.id === store.activeProjectId) || store.projects[0];
+  const [status, cacheStats, rustPing, localLlmStatus] = await Promise.all([
     getStatusSnapshot(forceStatus),
     rustCore.call("cache_stats", { cacheDir: CACHE_DIR }),
     rustCore.telemetry.calls === 0 ? rustCore.call("ping", {}) : Promise.resolve(null),
+    activeProj?.localLlm?.enabled || forceStatus ? probeLocalLlmServers(activeProj?.localLlm?.endpoint) : Promise.resolve(null),
   ]);
   void rustPing;
   const sid = resolveEffectiveSessionId(sessionId);
@@ -104,6 +108,7 @@ export async function buildUiState(forceStatus = false, sessionId = null) {
     savings: normalizeSavingsLedger(store.savings),
     cacheStats: cacheStats || { entries: 0, hits: 0, bytes: 0 },
     rustEngine: rustCore.getTelemetry(),
+    localLlmStatus,
     history: store.history,
     liveRun,
     status,
@@ -163,7 +168,7 @@ export const TOOLS = [
             required: ["cluster", "role"],
           },
         },
-        exec_mode: { type: "string", enum: ["auto", "swarm", "normal", "direct"] },
+        exec_mode: { type: "string", enum: ["auto", "swarm", "normal", "direct", "debate"] },
         direct_target: {
           type: "object",
           properties: {
@@ -211,11 +216,30 @@ export const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["get_telemetry", "clear_cache", "toggle_claude_lite", "export_session", "resume_stale", "estimate_mission"] },
+        action: {
+          type: "string",
+          enum: [
+            "get_telemetry",
+            "clear_cache",
+            "toggle_claude_lite",
+            "export_session",
+            "resume_stale",
+            "estimate_mission",
+            "approve_gate",
+            "reject_gate",
+            "apply_worktree",
+            "discard_worktree",
+            "probe_local_llm",
+          ],
+        },
         session_id: { type: "string" },
         prompt: { type: "string" },
         context: { type: "string" },
-        exec_mode: { type: "string", enum: ["auto", "swarm", "normal", "direct"] },
+        exec_mode: { type: "string", enum: ["auto", "swarm", "normal", "direct", "debate"] },
+        steering_note: { type: "string" },
+        switch_auto: { type: "boolean" },
+        worktree_id: { type: "string" },
+        endpoint: { type: "string" },
         format: { type: "string", enum: ["markdown", "json"] },
         enabled: { type: "boolean" },
         cwd: { type: "string" },
@@ -401,6 +425,91 @@ export async function handleToolCall(name, args = {}) {
       return {
         content: [{ type: "text", text: exported }],
         structuredContent: { sessionId: sid, format: fmt, exported },
+      };
+    }
+
+    if (args.action === "probe_local_llm") {
+      const probe = await probeLocalLlmServers(args.endpoint || project.localLlm?.endpoint);
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: probe.online ? `LLM Local détecté (${probe.provider} · ${probe.models.length} modèle(s))` : "Aucun serveur LM Studio / Ollama détecté en local." }],
+        structuredContent: { ...uiState, localLlmStatus: probe, setupMessage: probe.online ? `✓ ${probe.provider} détecté (${probe.defaultModel || "prêt"})` : "LM Studio / Ollama hors ligne" },
+      };
+    }
+
+    if (args.action === "approve_gate") {
+      if (args.switch_auto) {
+        const idx = store.projects.findIndex((p) => p.id === project.id);
+        if (idx >= 0) {
+          store.projects[idx] = sanitizeProject({ ...store.projects[idx], approvalMode: "auto" }, store.projects[idx]);
+          saveStore(store);
+        }
+      }
+      const liveRun = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
+      const gate = liveRun?.pendingGate;
+      if (liveRun && gate) {
+        const steeredPrompt = args.steering_note ? `${gate.prompt}\n\n[Directive utilisateur] : ${String(args.steering_note).trim()}` : gate.prompt;
+        delete liveRun.pendingGate;
+        liveRun.status = "running";
+        saveLiveRun(liveRun);
+        void executeMultiSwarmMission({
+          project: { ...project, approvalMode: args.switch_auto ? "auto" : project.approvalMode },
+          prompt: steeredPrompt,
+          context: gate.context || "",
+          geminiView: gate.geminiView || "",
+          requestedWorkers: gate.requestedWorkers || null,
+          cwd: gate.cwd || args.cwd,
+          sessionId: sid,
+          resetBoard: false,
+          execModeOverride: gate.execMode || null,
+          existingRun: liveRun,
+          isBackground: true,
+          bypassGate: true,
+        });
+        await new Promise((r) => setTimeout(r, 70));
+      }
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: "Mission approuvée et lancée." }],
+        structuredContent: { ...uiState, setupMessage: args.switch_auto ? "⚡ Approuvé + Mode Auto activé" : "▶ Mission approuvée" },
+      };
+    }
+
+    if (args.action === "reject_gate") {
+      const liveRun = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
+      if (liveRun) {
+        delete liveRun.pendingGate;
+        liveRun.status = "completed";
+        liveRun.phase = "done";
+        saveLiveRun(liveRun);
+      }
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: "Mission annulée avant exécution (0 token consommé)." }],
+        structuredContent: { ...uiState, setupMessage: "✕ Annulé (0 token consommé)" },
+      };
+    }
+
+    if (args.action === "apply_worktree" || args.action === "discard_worktree") {
+      const liveRun = loadLiveRun(sid, getCliDiscovery().resolvedDefaults.chatgpt.master);
+      const wt = liveRun?.worktrees?.find((w) => w.id === args.worktree_id);
+      let msg = "Worktree introuvable.";
+      if (wt) {
+        if (args.action === "apply_worktree") {
+          const r = applyWorktreeToRepo(wt);
+          wt.status = r.ok ? "applied" : "error";
+          msg = r.message;
+        } else {
+          discardWorktree(wt);
+          wt.status = "discarded";
+          msg = `Worktree de ${wt.workerHandle} rejeté et nettoyé.`;
+        }
+        saveLiveRun(liveRun);
+      }
+      const uiState = await buildUiState(false, sid);
+      return {
+        content: [{ type: "text", text: msg }],
+        structuredContent: { ...uiState, setupMessage: msg },
       };
     }
 
