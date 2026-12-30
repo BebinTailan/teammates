@@ -2,6 +2,19 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [10.2.0] - 2026-12-30
+
+### Added
+- **Ultra-Lean Zero-MCP CLI Isolation (−95% to −98% Real Token Burn!)**:
+  - Claude Code CLI now launches with `--strict-mcp-config --disable-slash-commands --no-chrome --tools "" --system-prompt <role>` in isolated mode, cutting system/plugin bloat from **~198k tokens down to ~4.5k tokens** per call (and defaulting Claude-Lite to **Haiku 5.5**).
+  - Codex CLI now launches with `--ephemeral --ignore-user-config --ignore-rules --no-read-memories --no-subagents --web-search disabled --reasoning-summary concise --verbosity low/medium`, cutting non-cached input bloat by **~95%** while streaming live concise reasoning summaries.
+- **Live Notes Board ("Fil en direct") + Animated Thinking Nodes**:
+  - Pulsing blue halo ring + live ticking stopwatch (`12s`) + live 3rd-line thought/note preview right on every Swarm node card (`CARD_W = 228` — zero handle truncation, zero header overlap).
+  - Descriptive intent pills on **every** graph arrow (`📋 Mission`, `💡 Plan`, `✅ Livrable`, `★ 9.0/10`, `🔄 V2`, `⚡ Relais`, `🏁 Synthèse`) so you immediately see who asks what to whom.
+  - Docked **Fil en direct** live notes feed right below the Spatial Graph (toggleable via `📝 Notes`), displaying active thinking cards at top and chronological sender → recipient mini-notes below.
+- **Live Session Telemetry Bar**:
+  - Displays live thinking count, exact **session new tokens used** (`GPT` / `Claude`), separate **prompt-cached tokens**, and **real session tokens saved** (`Isolation Zero-MCP + BM25 + Prompt-Cache + Cache SHA-256 + Claude-Lite`).
+
 ## [10.1.0] - 2026-12-30
 
 ### Added
