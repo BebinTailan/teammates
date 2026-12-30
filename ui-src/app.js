@@ -110,6 +110,11 @@ function renderSafeMarkdown(rawText) {
   });
 
   work = escapeHtml(work);
+  // Make repo relative file paths inside backticks clickable to open directly in Antigravity!
+  work = work.replace(/`([a-zA-Z0-9_./-]+\.(?:mjs|js|ts|tsx|jsx|rs|py|go|json|md|yml|yaml|toml|html|css))(?::(\d+))?`/g, (_, fp, ln) => {
+    const label = ln ? `${fp}:${ln}` : fp;
+    return `<code class="file-chip-link" data-open-file="${fp}" title="Ouvrir ${fp} dans Antigravity">${label}</code>`;
+  });
   work = work.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   work = work.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
 
@@ -311,7 +316,7 @@ function generateHexSpiralSlots(count) {
   return slots;
 }
 
-const app = new App({ name: "Teammates", version: "10.3.0" }, {});
+const app = new App({ name: "Teammates", version: "10.4.0" }, {});
 
 const QUICK_PRESETS = [
   { id: "analyze", label: "Analyser", execMode: null, prefix: "Analyse concise et risques clés : " },
@@ -354,11 +359,12 @@ const state = {
   },
   showLiveNotes: true,
   cacheStats: { entries: 0, hits: 0, bytes: 0 },
-  rustEngine: { engine: "rust", version: "10.3.0", calls: 0, avgLatencyMs: 0 },
+  rustEngine: { engine: "rust", version: "10.4.0", calls: 0, avgLatencyMs: 0 },
   localLlmStatus: null,
   gateSteeringDraft: "",
   quickExecModeOverride: null,
   expandedWtId: null,
+  wtSelectedFiles: {}, // worktreeId -> { [filePath]: boolean }
   history: [],
   liveRun: null,
   status: null,
@@ -836,6 +842,8 @@ function renderAgentInspectorSheet(project, snap) {
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:6px">
+          ${w.status === "working" ? `<button class="ap-pill is-amber" id="ap-cancel-worker" style="height:24px;padding:0 8px;font-size:10.8px" title="Arrêter uniquement cet agent">⏹ Stop</button>` : ""}
+          ${w.cluster !== "gemini" && w.status !== "working" ? `<button class="ap-pill" id="ap-retry-worker" style="height:24px;padding:0 8px;font-size:10.8px" title="Relancer uniquement cet agent (sans cache)">↻ Retry</button>` : ""}
           <button class="ap-icon-x" id="ap-remove-agent" title="Retirer du graphe">🗑</button>
           <button class="ap-icon-x" id="ap-close" title="Fermer (Esc)">✕</button>
         </div>
@@ -1396,34 +1404,80 @@ function renderDebateBoardPanel() {
   `;
 }
 
-function renderWorktreesPanel() {
-  const wts = (state.liveRun?.worktrees || []).filter((w) => w.status === "ready" || w.status === "applied");
+function renderColorizedDiffHtml(patch) {
+  return String(patch || "")
+    .split(/\r?\n/)
+    .slice(0, 260)
+    .map((line) => {
+      const cls = line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "";
+      return `<span class="diff-ln ${cls}">${escapeHtml(line)}</span>`;
+    })
+    .join("");
+}
+
+function renderWorktreesPanel(project) {
+  const wts = (state.liveRun?.worktrees || []).filter((w) => ["ready", "applied", "rolled_back"].includes(w.status));
   if (wts.length === 0) return "";
+  const verifyCmd = project?.verification?.command || "";
   return `
     <section class="panel-strip" aria-label="Git Worktrees isolés">
       <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px">
-        <strong>🌿 Git Worktrees isolés (${wts.length}) — Revue avant application</strong>
+        <strong>🌿 Git Worktrees isolés (${wts.length}) — Sélection par fichier & Vérification</strong>
       </div>
       ${wts
-        .map(
-          (wt) => `
+        .map((wt) => {
+          const files = wt.files || [];
+          if (!state.wtSelectedFiles[wt.id]) {
+            const initMap = {};
+            for (const f of files) initMap[f.file] = true;
+            state.wtSelectedFiles[wt.id] = initMap;
+          }
+          const selMap = state.wtSelectedFiles[wt.id];
+          const selCount = files.filter((f) => selMap[f.file] !== false).length;
+          const v = wt.verification;
+          return `
         <div class="wt-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span><strong>${escapeHtml(wt.workerHandle)}</strong> · ${(wt.files || []).length} fichier(s) (${(wt.files || []).map((f) => `${escapeHtml(f.file)} +${f.additions}/-${f.deletions}`).slice(0, 3).join(", ")})</span>
-            <div style="display:flex;gap:5px">
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <strong>${escapeHtml(wt.workerHandle)}</strong>
+              <span style="color:var(--muted)">${selCount}/${files.length} fichier(s)</span>
+              ${v ? `<span class="v-badge ${escapeHtml(v.status)}" title="${escapeHtml(v.output || "")}">${escapeHtml(v.status)}${v.durationMs ? ` ${(v.durationMs / 1000).toFixed(1)}s` : ""}</span>` : ""}
+            </span>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
               <button class="ap-pill is-ghost" style="height:22px;font-size:10.5px" data-wt-toggle="${escapeHtml(wt.id)}">${state.expandedWtId === wt.id ? "Masquer diff" : "Voir diff"}</button>
               ${
                 wt.status === "ready"
-                  ? `<button class="ap-pill is-green" style="height:22px;font-size:10.5px" data-wt-apply="${escapeHtml(wt.id)}">✓ Appliquer</button>
+                  ? `${verifyCmd ? `<button class="ap-pill" style="height:22px;font-size:10.5px" data-wt-verify="${escapeHtml(wt.id)}" data-wt-allow-scripts="${v?.status === "WARN_SCRIPT_EDITED" ? "1" : "0"}">${v?.status === "WARN_SCRIPT_EDITED" ? "⚠ Confirmer & Tester" : "🧪 Tester"}</button>` : ""}
+                     <button class="ap-pill is-green" style="height:22px;font-size:10.5px" data-wt-apply="${escapeHtml(wt.id)}" ${selCount === 0 ? "disabled" : ""}>✓ Appliquer (${selCount})</button>
                      <button class="ap-pill is-ghost" style="height:22px;font-size:10.5px" data-wt-discard="${escapeHtml(wt.id)}">✕ Rejeter</button>`
-                  : `<span style="color:var(--green);font-weight:600">✓ Appliqué</span>`
+                  : wt.status === "applied"
+                    ? `<span style="color:var(--green);font-weight:600">✓ Appliqué</span>${wt.rollbackPatch ? `<button class="ap-pill is-amber" style="height:22px;font-size:10.5px" data-wt-rollback="${escapeHtml(wt.id)}">↩ Annuler patch</button>` : ""}`
+                    : `<span style="color:var(--muted)">↩ Annulé</span>`
               }
             </div>
           </div>
-          ${state.expandedWtId === wt.id && wt.patch ? `<div class="wt-patch">${escapeHtml(wt.patch)}</div>` : ""}
+          ${
+            wt.status === "ready" && files.length > 0
+              ? `<div style="display:flex;gap:8px;flex-wrap:wrap;font-size:10.8px">
+                   ${files
+                     .map(
+                       (f) => `
+                     <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;padding:2px 6px;border-radius:6px;background:var(--surface)">
+                       <input type="checkbox" data-wt-file="${escapeHtml(wt.id)}::${escapeHtml(f.file)}" ${selMap[f.file] !== false ? "checked" : ""} />
+                       <code>${escapeHtml(f.file)}</code>
+                       <span style="color:var(--green)">+${f.additions}</span><span style="color:var(--red)">-${f.deletions}</span>
+                     </label>
+                   `
+                     )
+                     .join("")}
+                 </div>`
+              : ""
+          }
+          ${v?.status === "WARN_SCRIPT_EDITED" || v?.status === "FAIL" ? `<div style="font-size:10.8px;color:var(--amber);white-space:pre-wrap">${escapeHtml(truncateText(v.output || "", 260))}</div>` : ""}
+          ${state.expandedWtId === wt.id && wt.patch ? `<div class="wt-patch">${renderColorizedDiffHtml(wt.patch)}</div>` : ""}
         </div>
-      `
-        )
+      `;
+        })
         .join("")}
     </section>
   `;
@@ -1459,7 +1513,8 @@ function renderSwarmTab(project, snap) {
         </div>
 
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <button class="ap-pill ${state.showLiveNotes ? "is-blue" : ""}" id="btn-tog-notes" title="Afficher/Masquer le fil des notes en direct">📝 Notes</button>
+          <button class="ap-pill" id="btn-oneclick-diff" title="Revoir immédiatement ton git diff courant en 1 clic">🔍 Revoir diff</button>
+          <button class="ap-pill ${state.showLiveNotes ? "is-blue" : ""}" id="btn-tog-notes" title="Afficher/Masquer les résumés en direct">📝 Notes</button>
           <button class="ap-pill" id="btn-open-cmd" title="Palette & Mission rapide (⌘K)">🚀 ⌘K</button>
           <button class="ap-pill ${state.showAddAgentForm ? "is-blue" : ""}" id="btn-tog-add-agent">＋ Agent</button>
           ${
@@ -1501,7 +1556,7 @@ function renderSwarmTab(project, snap) {
       </div>
 
       ${renderDebateBoardPanel()}
-      ${renderWorktreesPanel()}
+      ${renderWorktreesPanel(project)}
 
       ${
         state.showLiveNotes
@@ -1967,6 +2022,22 @@ function renderConfigTab(project) {
           <span>🌿 Git Worktrees isolés en parallèle (zéro conflit quand Écriture ON)</span>
           <input type="checkbox" id="chk-worktree" ${project.worktreeMode ? "checked" : ""} />
         </label>
+        <div class="row-between" style="flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:7px;font-size:12px">
+            <input type="checkbox" id="chk-verify-optin" ${project.verification?.enabled ? "checked" : ""} />
+            <span>🧪 Auto-test opt-in dans le worktree (commande fixée par toi)</span>
+          </label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input id="inp-verify-cmd" class="ap-input" style="width:190px;height:28px;font-size:11.5px" value="${escapeHtml(project.verification?.command || "")}" placeholder="ex: npm test ou cargo test" />
+            <button class="ap-pill is-blue" id="btn-save-verify">OK</button>
+          </div>
+        </div>
+        <div style="margin-top:6px;padding:7px 9px;border-radius:9px;background:var(--bg);border:1px solid var(--hairline);font-size:10.6px;color:var(--muted);word-break:break-all">
+          <strong>Chemins binaires épinglés :</strong><br/>
+          Codex : <code>${escapeHtml(state.status?.chatgpt?.path || "non détecté")}</code><br/>
+          Claude : <code>${escapeHtml(state.status?.claude?.path || "non détecté")}</code><br/>
+          Rust Core : <code>${escapeHtml(state.rustEngine?.binaryPath || "JS fallback")}</code>
+        </div>
         <label class="row-between">
           <span>Passage de main automatique sur limite 5 h</span>
           <input type="checkbox" id="chk-failover" ${project.failover ? "checked" : ""} />
@@ -2521,8 +2592,93 @@ function bindEvents(project, snap) {
       render();
     });
   });
+  document.getElementById("btn-oneclick-diff")?.addEventListener("click", () => {
+    callTool("teammates_eco_control", { action: "diff_review", session_id: state.sessionId || undefined, cwd: project.path || undefined });
+  });
+
+  // Clickable file links inside Traces & Inspector -> open natively in Antigravity side pane!
+  document.querySelectorAll("[data-open-file]").forEach((el) => {
+    if (el.dataset.bound) return;
+    el.dataset.bound = "1";
+    el.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const rel = el.getAttribute("data-open-file");
+      const base = (project.path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+      if (!rel || !base || rel.includes("..")) {
+        showToast(`Fichier : ${rel}`);
+        return;
+      }
+      const encodeSegs = (p) =>
+        p
+          .replace(/^\/+/, "")
+          .split("/")
+          .map((seg, i) => (i === 0 && /^[a-z]:$/i.test(seg) ? seg : encodeURIComponent(seg)))
+          .join("/");
+      const uri = `file:///${encodeSegs(base)}/${encodeSegs(rel)}`;
+      try {
+        await app.request({ method: "com.google.antigravity/toggle-aux-pane", params: { tabType: "fileView", uri } });
+      } catch {
+        showToast(`Ouvrir : ${rel}`);
+      }
+    });
+  });
+
+  document.getElementById("ap-cancel-worker")?.addEventListener("click", () => {
+    if (!inspectedWorker) return;
+    callTool("teammates_eco_control", { action: "cancel_worker", session_id: state.sessionId || undefined, agent_id: inspectedWorker.id });
+  });
+  document.getElementById("ap-retry-worker")?.addEventListener("click", () => {
+    if (!inspectedWorker) return;
+    callTool("teammates_eco_control", { action: "retry_worker", session_id: state.sessionId || undefined, agent_id: inspectedWorker.id, cwd: project.path || undefined });
+  });
+
+  document.querySelectorAll("[data-wt-file]").forEach((el) => {
+    el.addEventListener("change", (e) => {
+      const [wtId, file] = el.getAttribute("data-wt-file").split("::");
+      if (!state.wtSelectedFiles[wtId]) state.wtSelectedFiles[wtId] = {};
+      state.wtSelectedFiles[wtId][file] = e.target.checked;
+      render();
+    });
+  });
+  document.querySelectorAll("[data-wt-verify]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const wtId = el.getAttribute("data-wt-verify");
+      const allowScripts = el.getAttribute("data-wt-allow-scripts") === "1";
+      callTool("teammates_eco_control", {
+        action: "verify_worktree",
+        session_id: state.sessionId || undefined,
+        worktree_id: wtId,
+        allow_script_edits: allowScripts,
+        cwd: project.path || undefined,
+      });
+    });
+  });
+  document.querySelectorAll("[data-wt-rollback]").forEach((el) => {
+    el.addEventListener("click", () => {
+      callTool("teammates_eco_control", { action: "rollback_worktree", session_id: state.sessionId || undefined, worktree_id: el.getAttribute("data-wt-rollback") });
+    });
+  });
+
+  document.getElementById("chk-verify-optin")?.addEventListener("change", (e) => {
+    saveProject({ verification: { ...project.verification, enabled: e.target.checked } }, e.target.checked ? "🧪 Auto-test worktree activé" : "Auto-test désactivé");
+  });
+  document.getElementById("btn-save-verify")?.addEventListener("click", () => {
+    const command = document.getElementById("inp-verify-cmd")?.value?.trim() || "";
+    saveProject({ verification: { ...project.verification, command } }, "Commande de vérification enregistrée");
+  });
+
   document.querySelectorAll("[data-wt-apply]").forEach((el) => {
-    el.addEventListener("click", () => callTool("teammates_eco_control", { action: "apply_worktree", session_id: state.sessionId || undefined, worktree_id: el.getAttribute("data-wt-apply") }));
+    el.addEventListener("click", () => {
+      const wtId = el.getAttribute("data-wt-apply");
+      const selMap = state.wtSelectedFiles[wtId] || {};
+      const selectedFiles = Object.entries(selMap).filter(([, on]) => on).map(([f]) => f);
+      callTool("teammates_eco_control", {
+        action: "apply_worktree",
+        session_id: state.sessionId || undefined,
+        worktree_id: wtId,
+        selected_files: selectedFiles.length > 0 ? selectedFiles : undefined,
+      });
+    });
   });
   document.querySelectorAll("[data-wt-discard]").forEach((el) => {
     el.addEventListener("click", () => callTool("teammates_eco_control", { action: "discard_worktree", session_id: state.sessionId || undefined, worktree_id: el.getAttribute("data-wt-discard") }));

@@ -6,13 +6,13 @@ const __dirname = path.dirname(__filename);
 
 export const PLUGIN_ROOT = path.resolve(__dirname, "..");
 export const SERVER_NAME = "teammates";
-export const SERVER_VERSION = "10.3.0";
+export const SERVER_VERSION = "10.4.0";
 export const DEFAULT_TIMEOUT_SEC = 110;
 export const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
 export const STATUS_CACHE_TTL_MS = 15 * 1000;
 export const MAX_HISTORY = 40;
 export const IS_WIN = process.platform === "win32";
-export const APP_URI = "ui://teammates/swarm-v10-3.html";
+export const APP_URI = "ui://teammates/swarm-v10-4.html";
 export const APP_HTML_PATH = process.env.TEAMMATES_APP_HTML || path.join(PLUGIN_ROOT, "ui", "app.html");
 
 export const ALL_AGENTS = ["gemini", "chatgpt", "claude"];
@@ -80,6 +80,12 @@ export const CLAUDE_LITE_DEFAULTS = {
   maxSharePct: 25,
   blockImplicitWake: true,
   maxContextTokens: 1600,
+};
+
+export const VERIFICATION_DEFAULTS = {
+  enabled: false,
+  command: "", // User-configured explicit test command (e.g. "npm test" or "cargo test")
+  timeoutSec: 90,
 };
 
 export const LOCAL_LLM_DEFAULTS = {

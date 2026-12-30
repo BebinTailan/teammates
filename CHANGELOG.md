@@ -2,6 +2,21 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [10.4.0] - 2026-12-30
+
+### Added
+- **Per-Worker Runtime Control (`⏹ Stop` + `↻ Retry` + Idempotent Finalization)**:
+  - Central `activeWorkers` registry with `AbortController`, Windows process-tree `taskkill /T /F`, and immutable `attemptId` guard (prevents stale stream writes & double quota billing).
+  - Cancel a single slow/runaway worker or retry just one failed worker (bypassing cache) directly from the Agent Inspector.
+- **Verified Worktrees, Per-File Cherry-Pick & 1-Click Rollback**:
+  - Colorized `+/-` syntax-tinted Worktree Diff viewer with **per-file checkboxes** (`git diff -- <selectedFiles>` + `git apply --check`).
+  - **1-Click Undo (`↩ Annuler patch`)** via verified reverse apply (`git apply -R --check`).
+  - **Opt-In Verification Gate** (`verifyWorktreeWithCommand`): runs a strictly user-configured test command inside the isolated worktree, redacts secrets, and blocks with `WARN_SCRIPT_EDITED` before executing if an agent modified `package.json`, `Cargo.toml`, or `scripts/`.
+- **1-Click Diff Review & Native File Links**:
+  - `🔍 Revoir diff` toolbar button launches a focused review of the current `git diff`.
+  - File paths in Traces & Inspector open natively in Antigravity via `com.google.antigravity/toggle-aux-pane`.
+- **Reproducible Zero-Token Benchmark Suite (`npm run bench`)** & pinned CLI binary path diagnostics in `Configuration`.
+
 ## [10.3.0] - 2026-12-30
 
 ### Added

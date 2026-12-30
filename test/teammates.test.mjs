@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { SERVER_VERSION } from "../server/constants.mjs";
@@ -11,13 +11,17 @@ import { compareSemverDesc } from "../server/discovery.mjs";
 import { extractCrispSummary } from "../server/local-llm.mjs";
 import { aggregateDebateBoard, parseDebateBallot } from "../server/orchestrator.mjs";
 import { jsEstimateTokens, jsPackContext, jsSolveRoute, rustCore } from "../server/rust-bridge.mjs";
-import { resolveTierModel } from "../server/cli-runners.mjs";
+import { resolveTierModel, spawnCli } from "../server/cli-runners.mjs";
 import { computeQuotaRecoveryTimeline, defaultProject, normalizeUsageStats, redactSecrets, sanitizeProject } from "../server/store.mjs";
-import { captureWorktreeDiff, createIsolatedWorktree, discardWorktree } from "../server/worktree.mjs";
+import { applyWorktreeToRepo, captureWorktreeDiff, createIsolatedWorktree, discardWorktree, rollbackWorktreePatch, verifyWorktreeWithCommand } from "../server/worktree.mjs";
 import { handleMessage, TOOLS } from "../server/index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
+
+after(() => {
+  rustCore.shutdown();
+});
 
 test("MCP protocol handshake, tools/list, and resources/read", async () => {
   const init = await handleMessage({ id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } });
@@ -277,5 +281,68 @@ test("v10.3: Crisp summary, Eco Debate ballot aggregation, and Git Worktree isol
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
-  rustCore.shutdown();
+});
+
+test("v10.4: Per-file Worktree apply (incl. untracked), traversal guard, 1-click rollback, async verification & AbortSignal cancel", async () => {
+  // 1. Pre-aborted AbortSignal cancels immediately
+  const ac = new AbortController();
+  ac.abort();
+  const abortRes = await spawnCli(process.execPath, ["-e", "setTimeout(()=>{}, 5000)"], { signal: ac.signal });
+  assert.equal(abortRes.cancelled, true);
+  assert.equal(abortRes.ok, false);
+
+  // 1b. In-flight AbortSignal kills running child cleanly
+  const acLive = new AbortController();
+  setTimeout(() => acLive.abort(), 120);
+  const liveAbortRes = await spawnCli(process.execPath, ["-e", "setTimeout(()=>{}, 10000)"], { signal: acLive.signal });
+  assert.equal(liveAbortRes.cancelled, true);
+  assert.equal(liveAbortRes.ok, false);
+
+  // 2. Per-file cherry-pick apply + untracked file + path traversal guard + rollback + async verification
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "tm-wt-v104-"));
+  try {
+    spawnSync("git", ["init"], { cwd: tmpRepo });
+    spawnSync("git", ["config", "user.email", "test@local"], { cwd: tmpRepo });
+    spawnSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo });
+    fs.writeFileSync(path.join(tmpRepo, "a.txt"), "a1\n", "utf8");
+    fs.writeFileSync(path.join(tmpRepo, "b.txt"), "b1\n", "utf8");
+    fs.writeFileSync(path.join(tmpRepo, "package.json"), '{"name":"demo"}\n', "utf8");
+    spawnSync("git", ["add", "."], { cwd: tmpRepo });
+    spawnSync("git", ["commit", "-m", "init"], { cwd: tmpRepo });
+
+    const wt = createIsolatedWorktree(tmpRepo, "@gpt-cherry");
+    fs.writeFileSync(path.join(wt.wtPath, "a.txt"), "a2\n", "utf8");
+    fs.writeFileSync(path.join(wt.wtPath, "b.txt"), "b2\n", "utf8");
+    fs.writeFileSync(path.join(wt.wtPath, "new-file.txt"), "created\n", "utf8");
+    fs.writeFileSync(path.join(wt.wtPath, "package.json"), '{"name":"demo","scripts":{"test":"echo hi"}}\n', "utf8");
+
+    // Empty selection and path traversal MUST be rejected
+    assert.equal(applyWorktreeToRepo(wt, []).ok, false);
+    assert.equal(applyWorktreeToRepo(wt, ["../escape.txt"]).ok, false);
+
+    // Async verification blocks with WARN_SCRIPT_EDITED because package.json was edited
+    const warnRes = await verifyWorktreeWithCommand(wt, "node -e \"process.exit(0)\"", { allowScriptEdits: false });
+    assert.equal(warnRes.status, "WARN_SCRIPT_EDITED");
+    assert.ok(warnRes.touchedScripts.includes("package.json"));
+
+    // Explicit consent runs command asynchronously inside worktree
+    const passRes = await verifyWorktreeWithCommand(wt, "node -e \"console.log('ok')\"", { allowScriptEdits: true });
+    assert.equal(passRes.status, "PASS");
+
+    // Cherry-pick a.txt + untracked new-file.txt (leave b.txt untouched!)
+    const applied = applyWorktreeToRepo(wt, ["a.txt", "new-file.txt"]);
+    assert.equal(applied.ok, true);
+    assert.ok(applied.rollbackPatch?.startsWith("b64:"));
+    assert.equal(fs.readFileSync(path.join(tmpRepo, "a.txt"), "utf8").trim(), "a2");
+    assert.equal(fs.readFileSync(path.join(tmpRepo, "new-file.txt"), "utf8").trim(), "created");
+    assert.equal(fs.readFileSync(path.join(tmpRepo, "b.txt"), "utf8").trim(), "b1");
+
+    // 1-click Rollback restores a.txt and removes new-file.txt cleanly
+    const rb = rollbackWorktreePatch({ ...wt, rollbackPatch: applied.rollbackPatch });
+    assert.equal(rb.ok, true);
+    assert.equal(fs.readFileSync(path.join(tmpRepo, "a.txt"), "utf8").trim(), "a1");
+    assert.equal(fs.existsSync(path.join(tmpRepo, "new-file.txt")), false);
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
 });
