@@ -1,6 +1,6 @@
 {
   "name": "teammates",
-  "version": "11.0.0",
+  "version": "11.1.0",
   "private": true,
   "type": "module",
   "description": "Spatial 3-AI Swarm Command Center with Rust Eco-Engine, Durable JSONL Runtime, Repo Playbooks, Overlap Detector & Zero-Cargo Doctor for Google Antigravity.",
@@ -11,6 +11,7 @@
     "test:rust": "cargo test --manifest-path rust-core/Cargo.toml",
     "test:js": "node --test test/*.test.mjs",
     "test": "npm run test:rust && npm run test:js",
+    "validate": "node scripts/validate-plugin.mjs",
     "bench": "node scripts/bench.mjs",
     "doctor": "node scripts/doctor.mjs",
     "fetch:rust": "node scripts/fetch-rust-core.mjs",

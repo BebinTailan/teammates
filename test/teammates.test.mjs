@@ -554,3 +554,45 @@ test("v11.0: Durable JSONL journal crash-recovery, Playbooks closed-schema, Cros
     fs.rmSync(tmpDist, { recursive: true, force: true });
   }
 });
+
+test("v11.1: Marketplace Stop hook is strictly opt-in and no-op on ordinary or default Teammates sessions", () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), "tm-stop-optin-"));
+  try {
+    // 1. Ordinary unrelated chat with MAX_INVOCATIONS -> strictly "{}"
+    const r1 = spawnSync(process.execPath, [path.join(ROOT, "scripts", "on-stop.mjs")], {
+      cwd: ROOT,
+      env: { ...process.env, PLUGIN_DATA: tmpData, TEAMMATES_AUTO_RELAY_ON_STOP: "" },
+      input: JSON.stringify({ conversationId: "unrelated-chat", terminationReason: "MAX_INVOCATIONS", error: "" }),
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(r1.status, 0);
+    assert.equal(r1.stdout.trim(), "{}");
+
+    // 2. Active Teammates session WITHOUT opt-in -> strictly "{}"
+    fs.writeFileSync(path.join(tmpData, "run-active-s1.json"), JSON.stringify({ sessionId: "active-s1" }), "utf8");
+    const r2 = spawnSync(process.execPath, [path.join(ROOT, "scripts", "on-stop.mjs")], {
+      cwd: ROOT,
+      env: { ...process.env, PLUGIN_DATA: tmpData, TEAMMATES_AUTO_RELAY_ON_STOP: "" },
+      input: JSON.stringify({ conversationId: "active-s1", terminationReason: "MAX_INVOCATIONS", error: "" }),
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(r2.status, 0);
+    assert.equal(r2.stdout.trim(), "{}");
+
+    // 3. Active Teammates session WITH explicit opt-in -> continues cleanly
+    const r3 = spawnSync(process.execPath, [path.join(ROOT, "scripts", "on-stop.mjs")], {
+      cwd: ROOT,
+      env: { ...process.env, PLUGIN_DATA: tmpData, TEAMMATES_AUTO_RELAY_ON_STOP: "1" },
+      input: JSON.stringify({ conversationId: "active-s1", terminationReason: "MAX_INVOCATIONS", error: "" }),
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(r3.status, 0);
+    const out3 = JSON.parse(r3.stdout.trim());
+    assert.equal(out3.decision, "continue");
+  } finally {
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});

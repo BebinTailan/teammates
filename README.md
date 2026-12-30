@@ -18,13 +18,13 @@ Run AI coding agents in parallel inside Google Antigravity, review isolated Git 
     <img src="https://img.shields.io/github/actions/workflow/status/BebinTailan/teammates/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" />
   </a>
   <a href="https://github.com/BebinTailan/teammates/tags">
-    <img src="https://img.shields.io/badge/release-v11.0.0-0A84FF?style=for-the-badge" alt="Version 11.0.0" />
+    <img src="https://img.shields.io/badge/release-v11.1.0-0A84FF?style=for-the-badge" alt="Version 11.1.0" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-30D158?style=for-the-badge" alt="MIT License" />
   </a>
   <img src="https://img.shields.io/badge/Rust%20Core-550%20KB%20%C2%B7%200%20Crates-F97316?style=for-the-badge&labelColor=141418" alt="Rust Core 550 KB Zero Crates" />
-  <img src="https://img.shields.io/badge/Tests-27%2F27%20Passing-30D158?style=for-the-badge&labelColor=141418" alt="27/27 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-28%2F28%20Passing-30D158?style=for-the-badge&labelColor=141418" alt="28/28 Tests Passing" />
 </p>
 
 <p>
@@ -58,7 +58,7 @@ Unisolated AI coding CLIs reload user MCP servers, plugins, slash commands, glob
 | **Release binary size** | **550 KB** (LTO + stripped) |
 | **Third-party Rust dependencies** | **0** (100% `std`-only Rust) |
 | **Stdio JSON-Lines IPC latency** | **0.05 – 0.62 ms** avg |
-| **Automated verification** | **27 / 27 tests** (13 Rust + 14 Node/MCP) · `npm run bench` · `npm run doctor` |
+| **Automated verification** | **28 / 28 tests** (13 Rust + 15 Node/MCP) · `npm run validate` · `npm run bench` · `npm run doctor` |
 | **Platform resilience** | Automatic feature-parity JS fallback |
 
 > [!NOTE]
@@ -244,8 +244,11 @@ teammates/
 ```
 
 ```bash
-npm run build         # Compile Rust release binary (bin/teammates-core) + bundle ui/app.html
-npm test              # Run all 13 Rust unit tests + 12 Node/MCP integration tests
+npm run validate      # Strict Antigravity Marketplace validator + Node-only MCP smoke test
+npm run build         # Compile optional Rust release binary (bin/teammates-core) + bundle ui/app.html
+npm test              # Run all 13 Rust unit tests + 15 Node/MCP integration tests
+npm run doctor        # Zero-token toolchain, SHA-256 provenance & Playbooks diagnostic
+npm run bench         # Reproducible zero-token BM25 / Eco-Router / Cache micro-benchmarks
 npm run install:local # Install/update locally in ~/.gemini/config/plugins/teammates
 ```
 
@@ -253,9 +256,12 @@ npm run install:local # Install/update locally in ~/.gemini/config/plugins/teamm
 
 ---
 
-## 🤝 Contributing & Community
+## 🤝 Contributing, Privacy & Non-Affiliation
 
-Teammates is open-source under the **MIT License**. See **[CONTRIBUTING.md](CONTRIBUTING.md)** to run the Rust + Node test suite locally and submit your first PR, or explore **[CHANGELOG.md](CHANGELOG.md)** for full release notes.
+- **Zero-Cargo Out of the Box**: Only **Node.js ≥ 20** is required to run the plugin (zero `npm install`, zero Rust/Cargo needed — the pre-bundled `ui/app.html` and feature-parity JS Eco-Engine start immediately).
+- **Privacy & Security**: See **[PRIVACY.md](PRIVACY.md)** (exact local storage under `${PLUGIN_DATA}` and provider data-flow disclosures), **[SECURITY.md](SECURITY.md)**, and **[docs/MARKETPLACE_SUBMISSION.md](docs/MARKETPLACE_SUBMISSION.md)**.
+- **Open Source**: MIT License — see **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[CHANGELOG.md](CHANGELOG.md)**.
+- **Trademark Notice**: Teammates is an independent open-source plugin and is not affiliated with, endorsed by, or sponsored by Google, OpenAI, or Anthropic.
 
 <div align="center">
 

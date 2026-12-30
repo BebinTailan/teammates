@@ -359,7 +359,7 @@ const state = {
   },
   showLiveNotes: true,
   cacheStats: { entries: 0, hits: 0, bytes: 0 },
-  rustEngine: { engine: "rust", version: "11.0.0", calls: 0, avgLatencyMs: 0 },
+  rustEngine: { engine: "rust", version: "11.1.0", calls: 0, avgLatencyMs: 0 },
   localLlmStatus: null,
   playbooks: [],
   playbookDiagnostics: [],

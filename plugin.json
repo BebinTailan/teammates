@@ -2,15 +2,32 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "teammates",
   "displayName": "Teammates",
-  "version": "11.0.0",
-  "author": "bebintailan",
+  "version": "11.1.0",
+  "description": "Multi-model coding cockpit for Antigravity: orchestrate Gemini, ChatGPT (Codex CLI), and Claude Code side-by-side with isolated Git worktrees, shareable repo playbooks, Claude-Lite quota protection, and a zero-dependency Rust Eco-Engine.",
+  "logo": "assets/logo.svg",
+  "category": "Developer Tools",
+  "license": "MIT",
+  "author": {
+    "name": "BebinTailan",
+    "url": "https://github.com/BebinTailan"
+  },
   "homepage": "https://github.com/BebinTailan/teammates",
   "repository": "https://github.com/BebinTailan/teammates",
-  "description": "Spatial 3-AI Swarm Command Center & Rust-Accelerated Eco-Engine for Google Antigravity — Claude-Lite Guardian, BM25 context compression, SHA-256 response cache, 300-minute rolling 5h quota balancing, and zero paid API keys.",
-  "logo": "assets/logo.svg",
+  "keywords": [
+    "multi-agent",
+    "swarm",
+    "mcp",
+    "code-review",
+    "git-worktree",
+    "playbooks",
+    "rust",
+    "developer-tools",
+    "claude",
+    "codex"
+  ],
   "suggestedPrompts": [
-    "Ouvre l'espace Swarm Teammates à droite",
-    "Active Claude-Lite Guardian et affiche les économies de tokens",
-    "Lance un Swarm éco équilibré sur ce projet"
+    "Open the Teammates cockpit on the right and run Doctor to verify my local setup",
+    "Enable Claude-Lite Guardian and run a pre-commit review playbook on my current git diff",
+    "Launch a balanced Eco-Swarm with isolated Git worktrees to audit this repository"
   ]
 }
