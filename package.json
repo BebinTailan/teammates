@@ -1,6 +1,6 @@
 {
   "name": "teammates",
-  "version": "10.2.0",
+  "version": "10.3.0",
   "private": true,
   "type": "module",
   "description": "Spatial 3-AI Swarm Command Center with Rust Eco-Engine, Claude-Lite Guardian, BM25 Context Packer, and SHA-256 Cache for Google Antigravity.",

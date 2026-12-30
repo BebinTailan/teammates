@@ -8,9 +8,12 @@ import { fileURLToPath } from "node:url";
 
 import { SERVER_VERSION } from "../server/constants.mjs";
 import { compareSemverDesc } from "../server/discovery.mjs";
+import { extractCrispSummary } from "../server/local-llm.mjs";
+import { aggregateDebateBoard, parseDebateBallot } from "../server/orchestrator.mjs";
 import { jsEstimateTokens, jsPackContext, jsSolveRoute, rustCore } from "../server/rust-bridge.mjs";
 import { resolveTierModel } from "../server/cli-runners.mjs";
 import { computeQuotaRecoveryTimeline, defaultProject, normalizeUsageStats, redactSecrets, sanitizeProject } from "../server/store.mjs";
+import { captureWorktreeDiff, createIsolatedWorktree, discardWorktree } from "../server/worktree.mjs";
 import { handleMessage, TOOLS } from "../server/index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -235,5 +238,44 @@ test("v10.1: Rust SimHash polarity guard blocks opposite intents and pre-flight 
   const est = preflight.result.structuredContent.estimate;
   assert.ok(est.inputTokens > 0);
   assert.equal(est.claudeCallsExpected, 0);
+});
+
+test("v10.3: Crisp summary, Eco Debate ballot aggregation, and Git Worktree isolation lifecycle", () => {
+  const sum = extractCrispSummary("# Teammates v10\n\n**Voici :**\n- Ajoute le cache SHA-256 et isole les workers.", 90);
+  assert.ok(sum.includes("Ajoute le cache SHA-256"));
+  assert.ok(!sum.startsWith("#"));
+
+  const b1 = parseDebateBallot('{"vote":"PRO","confidence":9,"stance":"Utiliser Rust std-only","pros":"Zéro dépendance","risk":"Parseur JSON maison"}', "@gpt-master", "chatgpt");
+  const b2 = parseDebateBallot('{"vote":"PRO","confidence":8,"stance":"Oui avec tests de parité","pros":"Latence <1ms","risk":"Maintenance"}', "@claude-master", "claude");
+  const b3 = parseDebateBallot('{"vote":"HYBRID","confidence":7,"stance":"Rust + fallback JS","pros":"Portabilité","risk":"Double implémentation"}', "@gemini-master", "gemini");
+  const board = aggregateDebateBoard("Rust core?", [b1, b2, b3]);
+  assert.equal(board.majorityVote, "PRO");
+  assert.equal(board.consensusPct, 67);
+  assert.equal(board.ballots.length, 3);
+
+  // Real isolated Git worktree lifecycle test in a temp repo
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "tm-wt-test-"));
+  try {
+    spawnSync("git", ["init"], { cwd: tmpRepo });
+    spawnSync("git", ["config", "user.email", "test@local"], { cwd: tmpRepo });
+    spawnSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo });
+    fs.writeFileSync(path.join(tmpRepo, "hello.txt"), "v1\n", "utf8");
+    spawnSync("git", ["add", "."], { cwd: tmpRepo });
+    spawnSync("git", ["commit", "-m", "init"], { cwd: tmpRepo });
+
+    const wt = createIsolatedWorktree(tmpRepo, "@gpt-builder");
+    assert.ok(wt && fs.existsSync(wt.wtPath));
+    fs.writeFileSync(path.join(wt.wtPath, "hello.txt"), "v2 from worktree\n", "utf8");
+    const diff = captureWorktreeDiff(wt);
+    assert.equal(diff.hasChanges, true);
+    assert.equal(diff.files.length, 1);
+    assert.ok(diff.patch.includes("v2 from worktree"));
+    // Original repo must remain completely untouched until Apply!
+    assert.equal(fs.readFileSync(path.join(tmpRepo, "hello.txt"), "utf8"), "v1\n");
+    discardWorktree(wt);
+    assert.equal(fs.existsSync(wt.wtPath), false);
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
   rustCore.shutdown();
 });

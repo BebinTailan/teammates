@@ -2,6 +2,21 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [10.3.0] - 2026-12-30
+
+### Added
+- **Clean Color-Only Graph & Crisp Live Summaries**:
+  - Removed noisy `Livrable` / `Mission` text pills from graph arrows (pure color-coded flow: Blue = dispatch/plan, Green = response, Amber = relay, Purple = V2; badges shown only for numeric Jury scores and relays).
+  - Upgraded card & live-feed summaries (`extractCrispSummary`) to strip markdown headers/boilerplate and display concise real-time action summaries.
+- **Human-in-the-Loop Approval Gate + Instant Auto Mode Toggle**:
+  - Top-bar `⚡ Auto` / `✋ Validation` toggle. When in `Validation` mode, pauses cleanly before CLI execution (`0` tokens spent) with an inline Approval Banner (`▶ Approuver & Lancer`, `⚡ Approuver + Auto`, `✕ Annuler`, plus optional steering note).
+- **Isolated Parallel Git Worktree Mode (`server/worktree.mjs`)**:
+  - When `worktreeMode` + `allowWrite` are enabled in a Git repo, each worker edits its own detached Git worktree (zero file conflicts), surfacing inline Diff Cards with 1-click **✓ Appliquer** (`git apply`) or **✕ Rejeter** (`git worktree remove --force`).
+- **Eco Debate & Consensus Mode (`exec_mode: "debate"` / `⚖️ Débat Éco` preset)**:
+  - Single-pass ultra-compact structured ballot (`≤ 100 words` JSON per AI, zero extra synthesis LLM call!) rendered in a visual Consensus % comparison grid (`PRO` / `HYBRID` / `CON`).
+- **Optional 0-Quota Local Small-LLM Helper (`server/local-llm.mjs`)**:
+  - Tailored for lightweight 1B–7B models on **LM Studio** or **Ollama** (`127.0.0.1` only) strictly for crisp live summaries & debate rollups — auto-probes and gracefully falls back to deterministic extraction when offline.
+
 ## [10.2.0] - 2026-12-30
 
 ### Added
