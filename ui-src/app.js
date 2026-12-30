@@ -65,15 +65,15 @@ const DOMAIN_LABELS = {
   debugging: "Debug & QA",
 };
 
-const CARD_W = 206;
-const CARD_H = 64;
+const CARD_W = 228;
+const CARD_H = 74;
 const GAP_X = 28;
-const GAP_Y = 20;
+const GAP_Y = 22;
 const MARGIN_X = 44;
-const MARGIN_TOP = 54;
+const MARGIN_TOP = 58;
 const MARGIN_BOTTOM = 44;
-const CENTER_CORRIDOR = 180;
-const MID_ARENA_H = 128;
+const CENTER_CORRIDOR = 190;
+const MID_ARENA_H = 144;
 
 function formatTok(n) {
   const v = Number(n) || 0;
@@ -236,7 +236,7 @@ export function computeAppleSpatialLayout(rosterList) {
     const aTopY = topRows > 0 ? topBottomY + MID_ARENA_H : MARGIN_TOP;
     const aLeft = (svgW - aW) / 2;
     placeGrid(groups.claude, aCols, aLeft, aTopY);
-    headers.push({ label: `CLAUDE · ${nA}`, x: svgW / 2, y: aTopY - 22 });
+    headers.push({ label: `CLAUDE · ${nA}`, x: svgW / 2, y: aTopY - 28 });
     bottomEnd = aTopY + aRows * CARD_H + (aRows - 1) * GAP_Y;
   }
 
@@ -311,7 +311,7 @@ function generateHexSpiralSlots(count) {
   return slots;
 }
 
-const app = new App({ name: "Teammates", version: "10.1.0" }, {});
+const app = new App({ name: "Teammates", version: "10.2.0" }, {});
 
 const QUICK_PRESETS = [
   { id: "analyze", label: "Analyser", prefix: "Analyse concise et risques clés : " },
@@ -342,6 +342,8 @@ const state = {
     tokensSavedByCompression: 0,
     tokensSavedByCache: 0,
     tokensSavedByClaudeLite: 0,
+    tokensSavedByCliIsolation: 0,
+    tokensSavedByPromptCache: 0,
     cacheHits: 0,
     cacheMisses: 0,
     claudeDowngrades: 0,
@@ -350,6 +352,7 @@ const state = {
     tokenCalibration: 1.0,
     estimatedUsdSaved: 0,
   },
+  showLiveNotes: true,
   cacheStats: { entries: 0, hits: 0, bytes: 0 },
   rustEngine: { engine: "rust", version: "10.1.0", calls: 0, avgLatencyMs: 0 },
   history: [],
@@ -525,9 +528,12 @@ function deriveSnapshot(run, project, cursorSeq) {
     if (w) {
       w.postsCount += 1;
       w.lastSeq = p.seq;
-      if (p.tokens) w.lastTokens = p.tokens;
+      if (p.billedTokens || p.tokens) w.lastTokens = p.billedTokens || p.tokens;
+      if (p.cachedTokens) w.lastCachedTokens = p.cachedTokens;
       if (p.actualModel) w.lastActualModel = p.actualModel;
       if (p.cached) w.cached = true;
+      const snippet = (p.note || p.content || p.title || "").replace(/^(?:@[a-z0-9_-]+\s+)+/i, "").replace(/[#*`>\n]+/g, " ").replace(/\s+/g, " ").trim();
+      if (snippet) w.lastNote = snippet;
     }
     if (p.kind === "relay" && w) {
       w.relayed = true;
@@ -550,9 +556,10 @@ function deriveSnapshot(run, project, cursorSeq) {
 
     for (const targetId of targets) {
       const key = `${p.from}->${targetId}`;
-      const prev = edgeMap.get(key) || { id: key, from: p.from, to: targetId, count: 0, score: null, kind: p.kind, lastSeq: p.seq, active: false };
+      const prev = edgeMap.get(key) || { id: key, from: p.from, to: targetId, count: 0, score: null, kind: p.kind, label: "", lastSeq: p.seq, active: false };
       prev.count += 1;
-      if (p.kind === "relay" || p.kind === "verdict" || p.kind === "adapted" || !prev.kind) prev.kind = p.kind;
+      if (p.kind === "relay" || p.kind === "verdict" || p.kind === "adapted" || p.kind === "deliverable" || !prev.kind) prev.kind = p.kind;
+      if (p.title) prev.label = p.title;
       prev.lastSeq = p.seq;
       if (typeof p.score === "number") prev.score = p.score;
       edgeMap.set(key, prev);
@@ -563,7 +570,9 @@ function deriveSnapshot(run, project, cursorSeq) {
     for (const [id, ns] of Object.entries(run.nodeStates || {})) {
       if (workers[id]) {
         if (ns.liveActivity) workers[id].liveActivity = ns.liveActivity;
+        if (ns.liveThought) workers[id].liveThought = ns.liveThought;
         if (ns.livePreview) workers[id].livePreview = ns.livePreview;
+        if (ns.startedAt) workers[id].startedAt = ns.startedAt;
         if (ns.status === "working" || ns.status === "thinking" || ns.status === "adapting") workers[id].status = "working";
         else if (ns.status === "relayed") workers[id].status = "relayed";
       }
@@ -571,9 +580,10 @@ function deriveSnapshot(run, project, cursorSeq) {
     for (const ae of run.activeEdges || []) {
       if (ae.active && ae.from !== ae.to && rosterIds.has(ae.from) && rosterIds.has(ae.to)) {
         const key = `${ae.from}->${ae.to}`;
-        const cur = edgeMap.get(key) || { id: key, from: ae.from, to: ae.to, count: 1, score: null, kind: ae.kind, lastSeq: maxSeq };
+        const cur = edgeMap.get(key) || { id: key, from: ae.from, to: ae.to, count: 1, score: null, kind: ae.kind, label: ae.label || "", lastSeq: maxSeq };
         cur.active = true;
         cur.kind = ae.kind || cur.kind;
+        if (ae.label) cur.label = ae.label;
         edgeMap.set(key, cur);
       }
     }
@@ -706,13 +716,20 @@ export function ingestPayload(sc, fromPoll = false) {
       const snap = deriveSnapshot(state.liveRun, project, state.replaySeq);
       slot.innerHTML = state.graphMode === "hive" ? renderHiveSvg(snap, project) : renderSpatialConstellationSvg(snap, project);
       bindCanvasNodeEvents();
+      const feedSlot = document.getElementById("live-feed-list");
+      if (feedSlot) {
+        feedSlot.innerHTML = renderLiveFeedItemsHtml(snap);
+        bindLiveFeedClicks(feedSlot);
+      }
+      const sessSlot = document.getElementById("live-session-bar");
+      if (sessSlot) sessSlot.innerHTML = renderSessionBarInnerHtml(snap);
       // Patch live streaming box inside Inspector in-place (auto-scroll only if already at bottom!)
       if (state.inspectedAgentId) {
         const w = snap.workers[state.inspectedAgentId];
         const streamBox = document.getElementById("ins-live-stream");
-        if (streamBox && w?.livePreview) {
+        if (streamBox && (w?.livePreview || w?.liveThought)) {
           const atBottom = streamBox.scrollHeight - streamBox.scrollTop - streamBox.clientHeight < 28;
-          streamBox.textContent = w.livePreview;
+          streamBox.textContent = w.livePreview || w.liveThought;
           if (atBottom) streamBox.scrollTop = streamBox.scrollHeight;
         }
       }
@@ -902,10 +919,17 @@ function renderAgentInspectorSheet(project, snap) {
 function edgeVisuals(e) {
   const sameCluster = getMember(e.from).cluster === getMember(e.to).cluster;
   if (e.kind === "relay") return { color: "#ff9f0a", marker: "url(#mk-amber)", badge: sameCluster ? "" : "⚡ Relais" };
-  if (e.score !== null) return { color: "#30d158", marker: "url(#mk-green)", badge: `${e.score} ★` };
-  if (e.kind === "adapted" || e.kind === "adapt") return { color: "#bf5af2", marker: "url(#mk-purple)", badge: "V2" };
-  if (e.active) return { color: "#0a84ff", marker: "url(#mk-blue)", badge: "Direct" };
-  return { color: "rgba(148, 148, 162, 0.35)", marker: "url(#mk-subtle)", badge: "" };
+  if (e.score !== null) return { color: "#30d158", marker: "url(#mk-green)", badge: `★ ${e.score}/10` };
+  if (e.kind === "adapted" || e.kind === "adapt") return { color: "#bf5af2", marker: "url(#mk-purple)", badge: "🔄 V2" };
+  if (e.kind === "final" || e.kind === "converge") return { color: "#30d158", marker: "url(#mk-green)", badge: "🏁 Synthèse" };
+  if (e.kind === "deliverable") return { color: "#30d158", marker: "url(#mk-green)", badge: "✅ Livrable" };
+  if (e.kind === "proposal") return { color: "#0a84ff", marker: "url(#mk-blue)", badge: "💡 Plan" };
+  if (e.kind === "assign" || e.kind === "dispatch") {
+    const custom = e.label && e.label.length <= 18 ? e.label : "📋 Mission";
+    return { color: e.active ? "#0a84ff" : "rgba(10, 132, 255, 0.65)", marker: "url(#mk-blue)", badge: custom };
+  }
+  if (e.active) return { color: "#0a84ff", marker: "url(#mk-blue)", badge: "⚡ Direct" };
+  return { color: "rgba(148, 148, 162, 0.45)", marker: "url(#mk-subtle)", badge: e.count > 1 ? `×${e.count}` : "" };
 }
 
 function renderSpatialConstellationSvg(snap, project) {
@@ -1017,17 +1041,29 @@ function renderSpatialConstellationSvg(snap, project) {
                 ? `Auto · ${resolved.label}`
                 : resolved.label;
       const tokStr = w.cached ? "⚡ Cache" : formatTok(w.lastTokens);
+      const elapsedSec = w.status === "working" && w.startedAt ? Math.max(1, Math.round((Date.now() - w.startedAt) / 1000)) : null;
+      const miniNote =
+        w.status === "working"
+          ? truncateText(w.liveThought || w.livePreview || w.liveActivity || "Réflexion en cours…", 34)
+          : truncateText(w.lastNote || w.role || "", 34);
 
       return `
         <g class="node-g st-${w.status} ${state.inspectedAgentId === id ? "is-selected" : ""}" data-graph-node="${escapeHtml(id)}" tabindex="0" transform="translate(${x0.toFixed(1)}, ${y0.toFixed(1)})">
+          ${w.status === "working" ? `<rect x="-2" y="-2" width="${CARD_W + 4}" height="${CARD_H + 4}" rx="17" class="node-pulse-ring" />` : ""}
           <rect width="${CARD_W}" height="${CARD_H}" rx="15" class="node-card" filter="url(#card-shadow)" />
-          <rect x="11" y="11" width="24" height="24" rx="7" class="node-tile" />
-          <use href="#brand-${w.cluster}" x="15.5" y="15.5" width="15" height="15" />
-          <text x="43" y="27" class="node-handle">${escapeHtml(truncateText(w.handle, 16))}</text>
-          ${w.score !== null ? `<rect x="${CARD_W - 54}" y="14" width="30" height="16" rx="8" class="node-score-bg" /><text x="${CARD_W - 39}" y="25" text-anchor="middle" class="node-score-txt">${w.score}</text>` : ""}
-          <circle cx="${CARD_W - 14}" cy="22" r="3.5" fill="${dotFill}" />
-          <text x="13" y="50" class="node-model" fill="${w.status === "relayed" ? "var(--amber)" : "var(--muted)"}">${escapeHtml(truncateText(modelSub, tokStr ? 21 : 28))}</text>
-          ${tokStr ? `<text x="${CARD_W - 12}" y="50" text-anchor="end" class="node-tok">${escapeHtml(tokStr)}</text>` : ""}
+          <rect x="10" y="10" width="24" height="24" rx="7" class="node-tile" />
+          <use href="#brand-${w.cluster}" x="14.5" y="14.5" width="15" height="15" />
+          <text x="41" y="26" class="node-handle">${escapeHtml(truncateText(w.handle, 20))}</text>
+          ${
+            elapsedSec !== null
+              ? `<rect x="${CARD_W - 52}" y="12" width="38" height="17" rx="8.5" class="node-timer-bg" /><text x="${CARD_W - 33}" y="23.5" text-anchor="middle" class="node-timer-txt">${elapsedSec}s</text>`
+              : w.score !== null
+                ? `<rect x="${CARD_W - 54}" y="13" width="30" height="16" rx="8" class="node-score-bg" /><text x="${CARD_W - 39}" y="24" text-anchor="middle" class="node-score-txt">${w.score}</text><circle cx="${CARD_W - 14}" cy="21" r="3.5" fill="${dotFill}" />`
+                : `<circle cx="${CARD_W - 14}" cy="21" r="3.5" fill="${dotFill}" />`
+          }
+          <text x="12" y="47" class="node-model" fill="${w.status === "working" ? "var(--blue)" : w.status === "relayed" ? "var(--amber)" : "var(--muted)"}">${escapeHtml(truncateText(modelSub, tokStr ? 24 : 32))}</text>
+          ${tokStr ? `<text x="${CARD_W - 12}" y="47" text-anchor="end" class="node-tok">${escapeHtml(tokStr)}</text>` : ""}
+          ${miniNote ? `<text x="12" y="63" class="node-note">${escapeHtml(miniNote)}</text>` : ""}
         </g>
       `;
     })
@@ -1197,6 +1233,101 @@ function renderQuickComposer(project, snap) {
   `;
 }
 
+function computeSessionTokenMetrics(run) {
+  const uGpt = run?.usageStats?.chatgpt || { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0 };
+  const uClaude = run?.usageStats?.claude || { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0 };
+  const gptNew = (Number(uGpt.inputTokens) || 0) + (Number(uGpt.outputTokens) || 0);
+  const claudeNew = (Number(uClaude.inputTokens) || 0) + (Number(uClaude.outputTokens) || 0);
+  const cachedAll = (Number(uGpt.cachedTokens) || 0) + (Number(uClaude.cachedTokens) || 0);
+  const usedNew = gptNew + claudeNew;
+  const savedSess = (Number(run?.ecoReport?.savedTokens) || 0) + (Number(run?.ecoReport?.sessionSavedTokens) || 0) + Math.round(cachedAll * 0.9);
+  return { gptNew, claudeNew, usedNew, cachedAll, savedSess };
+}
+
+function renderSessionBarInnerHtml(snap) {
+  const m = computeSessionTokenMetrics(state.liveRun);
+  const workingList = Object.values(snap.workers).filter((w) => w.status === "working");
+  const liveLabel = workingList.length > 0
+    ? `<span class="st-dot working dot-pulse"></span> <strong style="color:var(--blue)">${workingList.length} en réflexion</strong> (${workingList.map((w) => escapeHtml(w.handle)).join(", ")})`
+    : snap.maxSeq > 0
+      ? `<span class="st-dot done"></span> <strong>${state.roster.length} agents</strong> · ${snap.maxSeq} notes`
+      : `<span class="st-dot waiting"></span> <span>Session prête</span>`;
+
+  const pctSaved = m.usedNew + m.savedSess > 0 ? Math.round((m.savedSess * 100) / (m.usedNew + m.savedSess)) : 0;
+
+  return `
+    <div class="session-stat">${liveLabel}</div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <span class="session-stat" title="Nouveaux tokens (hors prompt-cache) : ChatGPT ${m.gptNew.toLocaleString()} · Claude ${m.claudeNew.toLocaleString()} · Prompt-cached ${m.cachedAll.toLocaleString()}">
+        Session : <strong>${formatTok(m.usedNew) || "0"} new</strong>
+        ${m.cachedAll > 0 ? `<span style="color:var(--subtle)">(⚡ ${formatTok(m.cachedAll)} cached)</span>` : ""}
+      </span>
+      <span class="session-stat" style="color:var(--green)">
+        💚 Économisés : <strong style="color:var(--green)">${formatTok(m.savedSess) || "0"} tok</strong>${pctSaved > 0 ? ` (−${pctSaved}%)` : ""}
+      </span>
+    </div>
+  `;
+}
+
+function kindMetaForNote(kind, score, cached) {
+  if (cached) return { label: "⚡ Cache", cls: "is-amber" };
+  if (kind === "assign" || kind === "dispatch") return { label: "📋 Demande", cls: "is-blue" };
+  if (kind === "proposal") return { label: "💡 Plan", cls: "is-blue" };
+  if (kind === "deliverable") return { label: "✅ Livrable", cls: "is-green" };
+  if (kind === "verdict") return { label: `★ ${score ?? ""}/10`, cls: "is-green" };
+  if (kind === "adapted") return { label: "🔄 V2", cls: "is-blue" };
+  if (kind === "relay") return { label: "⚡ Relais", cls: "is-amber" };
+  if (kind === "final") return { label: "🏁 Synthèse", cls: "is-green" };
+  return { label: "💬 Note", cls: "" };
+}
+
+function renderLiveFeedItemsHtml(snap) {
+  const cards = [];
+  const workingWorkers = Object.values(snap.workers).filter((w) => w.status === "working");
+  for (const w of workingWorkers) {
+    const sec = w.startedAt ? Math.max(1, Math.round((Date.now() - w.startedAt) / 1000)) : 1;
+    const text = w.liveThought || w.livePreview || w.liveActivity || "En cours de réflexion…";
+    cards.push(`
+      <div class="note-card is-live" data-feed-inspect="${escapeHtml(w.id)}">
+        <div class="note-head">
+          <span class="st-dot working dot-pulse"></span>
+          ${BRANDS[w.cluster] || ""}
+          <strong>${escapeHtml(w.handle)}</strong>
+          <span class="note-badge is-blue">${escapeHtml(w.liveActivity || "🧠 Réflexion…")}</span>
+          <span style="margin-left:auto;font:600 10.5px ui-monospace,monospace;color:var(--blue)">${sec}s</span>
+        </div>
+        <div class="note-body" style="color:var(--fg)">${escapeHtml(truncateText(text, 160))}</div>
+      </div>
+    `);
+  }
+
+  const recentPosts = [...snap.posts].reverse().slice(0, 12);
+  for (const p of recentPosts) {
+    const m = getMember(p.from);
+    const km = kindMetaForNote(p.kind, p.score, p.cached);
+    const snippet = (p.note || p.content || p.title || "").replace(/^(?:@[a-z0-9_-]+\s+)+/i, "").replace(/[#*`>\n]+/g, " ").replace(/\s+/g, " ").trim();
+    const tokChip = p.cached ? "⚡ 0 tok" : (p.billedTokens || p.tokens) ? `${formatTok(p.billedTokens || p.tokens)} tok` : "";
+    cards.push(`
+      <div class="note-card" data-feed-seq="${p.seq}" data-feed-agent="${escapeHtml(m.id)}">
+        <div class="note-head">
+          ${BRANDS[m.cluster] || ""}
+          <strong>${escapeHtml(p.fromHandle)}</strong>
+          ${p.toHandle && p.toHandle !== p.fromHandle ? `<span style="color:var(--muted)">→ <strong>${escapeHtml(p.toHandle)}</strong></span>` : ""}
+          <span class="note-badge ${km.cls}">${escapeHtml(km.label)}</span>
+          ${tokChip ? `<span style="font-size:10.2px;color:var(--subtle)">${escapeHtml(tokChip)}</span>` : ""}
+          <span style="margin-left:auto;font:500 10px ui-monospace,monospace;color:var(--subtle)">#${p.seq}</span>
+        </div>
+        <div class="note-body">${escapeHtml(truncateText(snippet, 155))}</div>
+      </div>
+    `);
+  }
+
+  if (cards.length === 0) {
+    return `<div style="padding:18px;text-align:center;color:var(--subtle);font-size:11.5px">Les petites notes d'échange entre agents apparaîtront ici en direct dès le lancement.</div>`;
+  }
+  return cards.join("");
+}
+
 function renderSwarmTab(project, snap) {
   const ecoRep = state.liveRun?.ecoReport;
   return `
@@ -1210,6 +1341,10 @@ function renderSwarmTab(project, snap) {
           : ""
       }
 
+      <div class="session-bar" id="live-session-bar">
+        ${renderSessionBarInnerHtml(snap)}
+      </div>
+
       <div class="ap-subtoolbar">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <div class="ap-seg">
@@ -1217,16 +1352,17 @@ function renderSwarmTab(project, snap) {
             <button class="ap-seg-btn ${state.graphMode === "hive" ? "active" : ""}" data-graph-mode="hive">Ruche</button>
           </div>
           ${renderPhaseTrack(snap)}
-          ${ecoRep?.savedTokens > 0 ? `<span class="ap-pill is-green" style="height:22px;font-size:10.5px;cursor:default">🗜 −${ecoRep.compressionPct}% (${formatTok(ecoRep.savedTokens)} tok)</span>` : ""}
+          ${ecoRep?.savedTokens > 0 ? `<span class="ap-pill is-green" style="height:22px;font-size:10.5px;cursor:default">🗜 −${ecoRep.compressionPct}%</span>` : ""}
         </div>
 
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <button class="ap-pill is-blue" id="btn-open-cmd" title="Palette & Mission rapide (⌘K)">🚀 Mission</button>
+          <button class="ap-pill ${state.showLiveNotes ? "is-blue" : ""}" id="btn-tog-notes" title="Afficher/Masquer le fil des notes en direct">📝 Notes</button>
+          <button class="ap-pill" id="btn-open-cmd" title="Palette & Mission rapide (⌘K)">🚀 ⌘K</button>
           <button class="ap-pill ${state.showAddAgentForm ? "is-blue" : ""}" id="btn-tog-add-agent">＋ Agent</button>
           ${
             snap.maxSeq > 0
               ? `<button class="ap-pill" id="rp-play">${state.replayPlaying ? "⏸" : "▶"}</button>
-                 <input type="range" id="rp-slider" style="width:74px;accent-color:var(--blue)" min="0" max="${snap.maxSeq}" value="${snap.effectiveSeq}" />
+                 <input type="range" id="rp-slider" style="width:68px;accent-color:var(--blue)" min="0" max="${snap.maxSeq}" value="${snap.effectiveSeq}" />
                  <span style="font:500 11px ui-monospace,monospace;color:var(--muted)">#${snap.effectiveSeq}/${snap.maxSeq}</span>
                  ${!snap.isLive ? `<button class="ap-pill is-blue" id="rp-live">Direct</button>` : ""}`
               : ""
@@ -1262,8 +1398,22 @@ function renderSwarmTab(project, snap) {
       </div>
 
       ${
+        state.showLiveNotes
+          ? `<section class="live-feed-pane" aria-label="Fil des notes en direct">
+               <div class="live-feed-head">
+                 <span>📝 Fil en direct — Qui demande quoi à qui</span>
+                 <button class="ap-pill is-ghost" style="height:18px;padding:0 6px;font-size:10.2px" data-switch-tab="traces">Tout voir →</button>
+               </div>
+               <div class="live-feed-list" id="live-feed-list">
+                 ${renderLiveFeedItemsHtml(snap)}
+               </div>
+             </section>`
+          : ""
+      }
+
+      ${
         state.roster.length > 0
-          ? `<div class="zoom-dock" style="bottom:112px">
+          ? `<div class="zoom-dock" style="bottom:${state.showLiveNotes ? 286 : 112}px">
                <button class="zoom-btn" id="zm-out" title="Dézoomer (-)">−</button>
                <button class="zoom-btn" id="zm-reset" style="width:auto;padding:0 7px;font-size:10.5px" title="Réinitialiser (0)">${Math.round(state.zoom * 100)}%</button>
                <button class="zoom-btn" id="zm-in" title="Zoomer (+)">＋</button>
@@ -1299,7 +1449,12 @@ function renderRecoverySparklineSvg(tl, strokeColor) {
 // ---------- 2. DEDICATED ECONOMY & QUOTA SHIELD COCKPIT ----------
 function renderEcoTab(project) {
   const sav = state.savings || {};
-  const totalSaved = (sav.tokensSavedByCompression || 0) + (sav.tokensSavedByCache || 0) + (sav.tokensSavedByClaudeLite || 0);
+  const totalSaved =
+    (sav.tokensSavedByCompression || 0) +
+    (sav.tokensSavedByCache || 0) +
+    (sav.tokensSavedByClaudeLite || 0) +
+    (sav.tokensSavedByCliIsolation || 0) +
+    Math.round((sav.tokensSavedByPromptCache || 0) * 0.9);
   const totalCacheChecks = (sav.cacheHits || 0) + (sav.cacheMisses || 0);
   const cacheHitRate = totalCacheChecks > 0 ? Math.round(((sav.cacheHits || 0) * 100) / totalCacheChecks) : 0;
   const uGpt = state.usageStats?.chatgpt || { calls: 0, totalTokens: 0, outputTokens: 0, pressure5hPct: 0, reservedUnits: 0 };
@@ -1318,7 +1473,7 @@ function renderEcoTab(project) {
         <div class="ap-kpi">
           <span class="ap-kpi-lbl">Tokens Économisés</span>
           <span class="ap-kpi-val" style="color:var(--green)">${totalSaved.toLocaleString()}</span>
-          <span class="ap-kpi-sub">🗜 ${(sav.tokensSavedByCompression || 0).toLocaleString()} · ⚡ ${(sav.tokensSavedByCache || 0).toLocaleString()} · 🛡 ${(sav.tokensSavedByClaudeLite || 0).toLocaleString()}</span>
+          <span class="ap-kpi-sub">⚡ Iso ${formatTok(sav.tokensSavedByCliIsolation || 0) || 0} · 🗜 ${formatTok(sav.tokensSavedByCompression || 0) || 0} · 💾 ${formatTok((sav.tokensSavedByCache || 0) + Math.round((sav.tokensSavedByPromptCache || 0) * 0.9)) || 0} · 🛡 ${formatTok(sav.tokensSavedByClaudeLite || 0) || 0}</span>
         </div>
         <div class="ap-kpi">
           <span class="ap-kpi-lbl">Valeur API Préservée</span>
@@ -1817,7 +1972,9 @@ export function render() {
   const totalSaved =
     (state.savings?.tokensSavedByCompression || 0) +
     (state.savings?.tokensSavedByCache || 0) +
-    (state.savings?.tokensSavedByClaudeLite || 0);
+    (state.savings?.tokensSavedByClaudeLite || 0) +
+    (state.savings?.tokensSavedByCliIsolation || 0) +
+    Math.round((state.savings?.tokensSavedByPromptCache || 0) * 0.9);
   const isRust = state.rustEngine?.engine === "rust";
   const isLite = Boolean(project.claudeLite?.enabled);
 
@@ -2055,9 +2212,40 @@ async function submitQuickComposer(project) {
   }
 }
 
+function bindLiveFeedClicks(container) {
+  container.querySelectorAll("[data-feed-inspect]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.inspectedAgentId = el.getAttribute("data-feed-inspect");
+      render();
+    });
+  });
+  container.querySelectorAll("[data-feed-seq]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const seq = Number(el.getAttribute("data-feed-seq"));
+      state.tab = "traces";
+      state.traceFilter = "all";
+      render();
+      requestAnimationFrame(() => {
+        const row = document.getElementById(`trace-seq-${seq}`);
+        if (row) {
+          row.scrollIntoView({ behavior: "smooth", block: "center" });
+          row.classList.add("flash");
+          setTimeout(() => row.classList.remove("flash"), 1300);
+        }
+      });
+    });
+  });
+}
+
 function bindEvents(project, snap) {
   bindCanvasNodeEvents();
   bindTraceItemButtons(document);
+  const feedEl = document.getElementById("live-feed-list");
+  if (feedEl) bindLiveFeedClicks(feedEl);
+  document.getElementById("btn-tog-notes")?.addEventListener("click", () => {
+    state.showLiveNotes = !state.showLiveNotes;
+    render();
+  });
 
   // Quick-Composer bindings
   const qcInput = document.getElementById("qc-input");

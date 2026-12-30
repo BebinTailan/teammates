@@ -621,6 +621,122 @@ html, body {
   word-break: break-word;
 }
 .sparkline-svg { width: 100%; height: 42px; display: block; margin-top: 2px; }
+
+/* Live Session Telemetry Strip */
+.session-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+  font-size: 11.2px;
+  flex-wrap: wrap;
+}
+.session-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.session-stat strong { color: var(--fg); font-weight: 600; }
+
+/* Pulsing Thinking Ring on Active SVG Nodes */
+.node-note {
+  fill: var(--subtle);
+  font: 400 9.6px inherit;
+}
+.node-timer-bg { fill: var(--blue-tint); stroke: rgba(10, 132, 255, 0.55); stroke-width: 0.9; }
+.node-timer-txt { fill: var(--blue); font: 600 9.2px ui-monospace, "SF Mono", Menlo, monospace; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .node-pulse-ring {
+    fill: none;
+    stroke: var(--blue);
+    stroke-width: 2;
+    animation: nodePulse 1.6s ease-out infinite;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  @keyframes nodePulse {
+    0% { stroke-opacity: 0.85; stroke-width: 2.2; }
+    70% { stroke-opacity: 0.15; stroke-width: 5.5; }
+    100% { stroke-opacity: 0; stroke-width: 6.5; }
+  }
+  .dot-pulse { animation: dotBlink 1.1s ease-in-out infinite; }
+  @keyframes dotBlink { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+}
+
+/* Live Notes Board ("Fil en direct") */
+.live-feed-pane {
+  height: 172px;
+  flex-shrink: 0;
+  border-top: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.live-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.live-feed-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.note-card {
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+.note-card:hover { border-color: var(--hairline-strong); background: var(--surface-2); }
+.note-card.is-live { border-color: rgba(10, 132, 255, 0.48); background: var(--blue-tint); }
+.note-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.2px;
+  flex-wrap: wrap;
+}
+.note-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(127, 127, 140, 0.14);
+  color: var(--muted);
+  font-weight: 600;
+}
+.note-badge.is-blue { background: var(--blue-tint); color: var(--blue); }
+.note-badge.is-green { background: var(--green-tint); color: var(--green); }
+.note-badge.is-amber { background: var(--amber-tint); color: var(--amber); }
+.note-body {
+  font-size: 11.4px;
+  line-height: 1.38;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 `;
 
 const html = `<!doctype html>
