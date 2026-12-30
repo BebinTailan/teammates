@@ -737,6 +737,73 @@ html, body {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Human-in-the-Loop Approval Gate Banner */
+.gate-banner {
+  padding: 10px 14px;
+  background: var(--blue-tint);
+  border-bottom: 1px solid rgba(10, 132, 255, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Debate Consensus & Worktree Review Strips */
+.panel-strip {
+  flex-shrink: 0;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.debate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 7px;
+}
+.debate-card {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  font-size: 11.3px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vote-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.vote-pill.PRO { background: var(--green-tint); color: var(--green); }
+.vote-pill.CON { background: var(--red-tint); color: var(--red); }
+.vote-pill.HYBRID { background: var(--amber-tint); color: var(--amber); }
+
+.wt-card {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--hairline-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.wt-patch {
+  max-height: 110px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  font: 10.5px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre;
+}
 `;
 
 const html = `<!doctype html>

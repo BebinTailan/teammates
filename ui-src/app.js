@@ -311,13 +311,13 @@ function generateHexSpiralSlots(count) {
   return slots;
 }
 
-const app = new App({ name: "Teammates", version: "10.2.0" }, {});
+const app = new App({ name: "Teammates", version: "10.3.0" }, {});
 
 const QUICK_PRESETS = [
-  { id: "analyze", label: "Analyser", prefix: "Analyse concise et risques clés : " },
-  { id: "diff", label: "Diff Review", prefix: "Revue ciblée du git diff courant (bugs, sécurité, perf) : " },
-  { id: "impl", label: "Implémenter", prefix: "Plan et implémentation concrète : " },
-  { id: "audit", label: "🛡 Audit Lite", prefix: "Audit chirurgical sécurité & invariants : " },
+  { id: "analyze", label: "Analyser", execMode: null, prefix: "Analyse concise et risques clés : " },
+  { id: "diff", label: "Diff Review", execMode: null, prefix: "Revue ciblée du git diff courant (bugs, sécurité, perf) : " },
+  { id: "debate", label: "⚖️ Débat Éco", execMode: "debate", prefix: "" },
+  { id: "audit", label: "🛡 Audit Lite", execMode: null, prefix: "Audit chirurgical sécurité & invariants : " },
 ];
 
 const state = {
@@ -354,7 +354,11 @@ const state = {
   },
   showLiveNotes: true,
   cacheStats: { entries: 0, hits: 0, bytes: 0 },
-  rustEngine: { engine: "rust", version: "10.1.0", calls: 0, avgLatencyMs: 0 },
+  rustEngine: { engine: "rust", version: "10.3.0", calls: 0, avgLatencyMs: 0 },
+  localLlmStatus: null,
+  gateSteeringDraft: "",
+  quickExecModeOverride: null,
+  expandedWtId: null,
   history: [],
   liveRun: null,
   status: null,
@@ -668,6 +672,7 @@ export function ingestPayload(sc, fromPoll = false) {
   if (sc.savings) state.savings = sc.savings;
   if (sc.cacheStats) state.cacheStats = sc.cacheStats;
   if (sc.rustEngine) state.rustEngine = sc.rustEngine;
+  if (sc.localLlmStatus) state.localLlmStatus = sc.localLlmStatus;
   if (Array.isArray(sc.history)) state.history = sc.history;
   if (sc.status) state.status = sc.status;
   if (sc.pingResults) state.pingResults = sc.pingResults;
@@ -915,21 +920,32 @@ function renderAgentInspectorSheet(project, snap) {
   `;
 }
 
+function cleanLiveSummary(raw, maxLen = 95) {
+  const cleaned = String(raw || "")
+    .replace(/^(?:@[a-z0-9_-]+\s+)+/i, "")
+    .replace(/```[\s\S]*?```/g, " [code] ")
+    .replace(/^\s*#{1,6}\s*/gm, "")
+    .replace(/\*\*|__/g, "")
+    .trim();
+  if (!cleaned) return "";
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[-*•>\d.)\s]+/, "").trim())
+    .filter((l) => l.length >= 10 && !/^(my top|teammates v\d|voici|audit lite|ci-dessous)/i.test(l));
+  const best = (lines[0] || cleaned).replace(/\s+/g, " ").trim();
+  return truncateText(best, maxLen);
+}
+
 // ---------- 1. SPATIAL CONSTELLATION & HIVE ----------
+// Pure Apple color-coded arrows (NO "Livrable"/"Mission" text clutter — colors speak clearly!)
 function edgeVisuals(e) {
   const sameCluster = getMember(e.from).cluster === getMember(e.to).cluster;
   if (e.kind === "relay") return { color: "#ff9f0a", marker: "url(#mk-amber)", badge: sameCluster ? "" : "⚡ Relais" };
-  if (e.score !== null) return { color: "#30d158", marker: "url(#mk-green)", badge: `★ ${e.score}/10` };
-  if (e.kind === "adapted" || e.kind === "adapt") return { color: "#bf5af2", marker: "url(#mk-purple)", badge: "🔄 V2" };
-  if (e.kind === "final" || e.kind === "converge") return { color: "#30d158", marker: "url(#mk-green)", badge: "🏁 Synthèse" };
-  if (e.kind === "deliverable") return { color: "#30d158", marker: "url(#mk-green)", badge: "✅ Livrable" };
-  if (e.kind === "proposal") return { color: "#0a84ff", marker: "url(#mk-blue)", badge: "💡 Plan" };
-  if (e.kind === "assign" || e.kind === "dispatch") {
-    const custom = e.label && e.label.length <= 18 ? e.label : "📋 Mission";
-    return { color: e.active ? "#0a84ff" : "rgba(10, 132, 255, 0.65)", marker: "url(#mk-blue)", badge: custom };
-  }
-  if (e.active) return { color: "#0a84ff", marker: "url(#mk-blue)", badge: "⚡ Direct" };
-  return { color: "rgba(148, 148, 162, 0.45)", marker: "url(#mk-subtle)", badge: e.count > 1 ? `×${e.count}` : "" };
+  if (e.score !== null) return { color: "#30d158", marker: "url(#mk-green)", badge: `★ ${e.score}` };
+  if (e.kind === "adapted" || e.kind === "adapt") return { color: "#bf5af2", marker: "url(#mk-purple)", badge: "" };
+  if (e.kind === "final" || e.kind === "converge" || e.kind === "deliverable") return { color: "#30d158", marker: "url(#mk-green)", badge: "" };
+  if (e.kind === "assign" || e.kind === "dispatch" || e.kind === "proposal" || e.active) return { color: "#0a84ff", marker: "url(#mk-blue)", badge: "" };
+  return { color: "rgba(148, 148, 162, 0.42)", marker: "url(#mk-subtle)", badge: "" };
 }
 
 function renderSpatialConstellationSvg(snap, project) {
@@ -1044,8 +1060,8 @@ function renderSpatialConstellationSvg(snap, project) {
       const elapsedSec = w.status === "working" && w.startedAt ? Math.max(1, Math.round((Date.now() - w.startedAt) / 1000)) : null;
       const miniNote =
         w.status === "working"
-          ? truncateText(w.liveThought || w.livePreview || w.liveActivity || "Réflexion en cours…", 34)
-          : truncateText(w.lastNote || w.role || "", 34);
+          ? cleanLiveSummary(w.liveThought || w.livePreview || w.liveActivity || "Réflexion en cours…", 34)
+          : cleanLiveSummary(w.lastNote || w.role || "", 34);
 
       return `
         <g class="node-g st-${w.status} ${state.inspectedAgentId === id ? "is-selected" : ""}" data-graph-node="${escapeHtml(id)}" tabindex="0" transform="translate(${x0.toFixed(1)}, ${y0.toFixed(1)})">
@@ -1212,7 +1228,8 @@ function renderQuickComposer(project, snap) {
           : ""
       }
       <div class="qc-presets">
-        ${QUICK_PRESETS.map((pr) => `<button class="qc-chip" data-qc-preset="${pr.id}">${escapeHtml(pr.label)}</button>`).join("")}
+        ${QUICK_PRESETS.map((pr) => `<button class="qc-chip ${pr.execMode && state.quickExecModeOverride === pr.execMode ? "is-blue" : ""}" style="${pr.execMode && state.quickExecModeOverride === pr.execMode ? "border-color:var(--blue);color:var(--blue);background:var(--blue-tint)" : ""}" data-qc-preset="${pr.id}">${escapeHtml(pr.label)}</button>`).join("")}
+        ${state.quickExecModeOverride === "debate" ? `<span style="font-size:10.3px;color:var(--blue);font-weight:600">⚖️ Mode Débat Éco actif (≤100 mots/IA)</span>` : ""}
         ${
           est?.similarHit?.found
             ? `<span class="ap-pill is-amber" style="height:20px;font-size:10.2px;margin-left:auto" title="SimHash L2 consultatif (aucune réutilisation aveugle)">⚡ Similaire ${est.similarHit.similarityPct}% en cache</span>`
@@ -1304,28 +1321,112 @@ function renderLiveFeedItemsHtml(snap) {
   const recentPosts = [...snap.posts].reverse().slice(0, 12);
   for (const p of recentPosts) {
     const m = getMember(p.from);
-    const km = kindMetaForNote(p.kind, p.score, p.cached);
-    const snippet = (p.note || p.content || p.title || "").replace(/^(?:@[a-z0-9_-]+\s+)+/i, "").replace(/[#*`>\n]+/g, " ").replace(/\s+/g, " ").trim();
+    const snippet = cleanLiveSummary(p.note || p.content || p.title || "", 145);
     const tokChip = p.cached ? "⚡ 0 tok" : (p.billedTokens || p.tokens) ? `${formatTok(p.billedTokens || p.tokens)} tok` : "";
+    const accentDot = p.kind === "assign" || p.kind === "dispatch" || p.kind === "proposal" ? "var(--blue)" : p.kind === "relay" ? "var(--amber)" : "var(--green)";
     cards.push(`
       <div class="note-card" data-feed-seq="${p.seq}" data-feed-agent="${escapeHtml(m.id)}">
         <div class="note-head">
+          <span class="st-dot" style="background:${accentDot}"></span>
           ${BRANDS[m.cluster] || ""}
           <strong>${escapeHtml(p.fromHandle)}</strong>
           ${p.toHandle && p.toHandle !== p.fromHandle ? `<span style="color:var(--muted)">→ <strong>${escapeHtml(p.toHandle)}</strong></span>` : ""}
-          <span class="note-badge ${km.cls}">${escapeHtml(km.label)}</span>
+          ${typeof p.score === "number" ? `<span class="note-badge is-green">★ ${p.score}/10</span>` : ""}
           ${tokChip ? `<span style="font-size:10.2px;color:var(--subtle)">${escapeHtml(tokChip)}</span>` : ""}
           <span style="margin-left:auto;font:500 10px ui-monospace,monospace;color:var(--subtle)">#${p.seq}</span>
         </div>
-        <div class="note-body">${escapeHtml(truncateText(snippet, 155))}</div>
+        <div class="note-body">${escapeHtml(snippet)}</div>
       </div>
     `);
   }
 
   if (cards.length === 0) {
-    return `<div style="padding:18px;text-align:center;color:var(--subtle);font-size:11.5px">Les petites notes d'échange entre agents apparaîtront ici en direct dès le lancement.</div>`;
+    return `<div style="padding:18px;text-align:center;color:var(--subtle);font-size:11.5px">Les résumés en direct de ce que fait chaque IA apparaîtront ici dès le lancement.</div>`;
   }
   return cards.join("");
+}
+
+function renderApprovalGateBanner() {
+  const gate = state.liveRun?.pendingGate;
+  if (!gate || state.liveRun?.status !== "awaiting_approval") return "";
+  return `
+    <div class="gate-banner">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px">
+        <span><strong>✋ Validation avant exécution</strong> · ${gate.chatgptWorkers} ChatGPT · ${gate.claudeWorkers} Claude · ≈ ${formatTok(gate.estimatedTokens) || 0} tok${gate.worktreeActive ? " · 🌿 Git Worktrees isolés" : ""}</span>
+        <span style="font-size:11px;color:var(--muted)">0 token consommé tant que tu n'approuves pas</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <input id="inp-gate-steer" class="ap-input" style="flex:1;min-width:170px;height:28px;font-size:11.5px" placeholder="Consigne de réorientation optionnelle…" value="${escapeHtml(state.gateSteeringDraft)}" />
+        <button class="ap-pill is-blue" id="btn-gate-approve">▶ Approuver & Lancer</button>
+        <button class="ap-pill is-green" id="btn-gate-auto">⚡ Approuver + Auto</button>
+        <button class="ap-pill is-ghost" id="btn-gate-reject">✕ Annuler</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDebateBoardPanel() {
+  const db = state.liveRun?.debateBoard;
+  if (!db || !Array.isArray(db.ballots) || db.ballots.length === 0) return "";
+  return `
+    <section class="panel-strip" aria-label="Débat et Consensus Éco">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px">
+        <strong>⚖️ Débat Éco · Consensus ${db.consensusPct}% (<span class="vote-pill ${db.majorityVote}">${db.majorityVote}</span>)</strong>
+        <span style="color:var(--muted);font-size:10.8px">${db.counts?.PRO || 0} PRO · ${db.counts?.HYBRID || 0} HYBRID · ${db.counts?.CON || 0} CON</span>
+      </div>
+      ${db.localSummary ? `<div style="font-size:11.4px;color:var(--fg);padding:5px 8px;border-radius:8px;background:var(--blue-tint)">💡 ${escapeHtml(db.localSummary)}</div>` : ""}
+      <div class="debate-grid">
+        ${db.ballots
+          .map(
+            (b) => `
+          <div class="debate-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <span style="display:inline-flex;align-items:center;gap:5px;font-weight:600">${BRANDS[b.cluster] || ""} ${escapeHtml(b.handle)}</span>
+              <span><span class="vote-pill ${b.vote}">${b.vote}</span> <span style="color:var(--muted);font-size:10.2px">${b.confidence}/10</span></span>
+            </div>
+            <div style="color:var(--fg)">${escapeHtml(b.stance)}</div>
+            ${b.pros ? `<div style="color:var(--green);font-size:10.6px">+ ${escapeHtml(b.pros)}</div>` : ""}
+            ${b.risk ? `<div style="color:var(--amber);font-size:10.6px">! ${escapeHtml(b.risk)}</div>` : ""}
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </section>
+  `;
+}
+
+function renderWorktreesPanel() {
+  const wts = (state.liveRun?.worktrees || []).filter((w) => w.status === "ready" || w.status === "applied");
+  if (wts.length === 0) return "";
+  return `
+    <section class="panel-strip" aria-label="Git Worktrees isolés">
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px">
+        <strong>🌿 Git Worktrees isolés (${wts.length}) — Revue avant application</strong>
+      </div>
+      ${wts
+        .map(
+          (wt) => `
+        <div class="wt-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span><strong>${escapeHtml(wt.workerHandle)}</strong> · ${(wt.files || []).length} fichier(s) (${(wt.files || []).map((f) => `${escapeHtml(f.file)} +${f.additions}/-${f.deletions}`).slice(0, 3).join(", ")})</span>
+            <div style="display:flex;gap:5px">
+              <button class="ap-pill is-ghost" style="height:22px;font-size:10.5px" data-wt-toggle="${escapeHtml(wt.id)}">${state.expandedWtId === wt.id ? "Masquer diff" : "Voir diff"}</button>
+              ${
+                wt.status === "ready"
+                  ? `<button class="ap-pill is-green" style="height:22px;font-size:10.5px" data-wt-apply="${escapeHtml(wt.id)}">✓ Appliquer</button>
+                     <button class="ap-pill is-ghost" style="height:22px;font-size:10.5px" data-wt-discard="${escapeHtml(wt.id)}">✕ Rejeter</button>`
+                  : `<span style="color:var(--green);font-weight:600">✓ Appliqué</span>`
+              }
+            </div>
+          </div>
+          ${state.expandedWtId === wt.id && wt.patch ? `<div class="wt-patch">${escapeHtml(wt.patch)}</div>` : ""}
+        </div>
+      `
+        )
+        .join("")}
+    </section>
+  `;
 }
 
 function renderSwarmTab(project, snap) {
@@ -1340,6 +1441,8 @@ function renderSwarmTab(project, snap) {
              </div>`
           : ""
       }
+
+      ${renderApprovalGateBanner()}
 
       <div class="session-bar" id="live-session-bar">
         ${renderSessionBarInnerHtml(snap)}
@@ -1397,12 +1500,15 @@ function renderSwarmTab(project, snap) {
         ${renderAgentInspectorSheet(project, snap)}
       </div>
 
+      ${renderDebateBoardPanel()}
+      ${renderWorktreesPanel()}
+
       ${
         state.showLiveNotes
-          ? `<section class="live-feed-pane" aria-label="Fil des notes en direct">
+          ? `<section class="live-feed-pane" aria-label="Résumés en direct">
                <div class="live-feed-head">
-                 <span>📝 Fil en direct — Qui demande quoi à qui</span>
-                 <button class="ap-pill is-ghost" style="height:18px;padding:0 6px;font-size:10.2px" data-switch-tab="traces">Tout voir →</button>
+                 <span>📝 Résumés en direct — Activité des agents</span>
+                 <button class="ap-pill is-ghost" style="height:18px;padding:0 6px;font-size:10.2px" data-switch-tab="traces">Détails →</button>
                </div>
                <div class="live-feed-list" id="live-feed-list">
                  ${renderLiveFeedItemsHtml(snap)}
@@ -1821,7 +1927,46 @@ function renderConfigTab(project) {
       </div>
 
       <div class="ap-group-card">
-        <div style="font-weight:600;font-size:14px;margin-bottom:6px">Relais, Jury Croisé & Accès Fichiers</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+          <div>
+            <div style="font-weight:600;font-size:14px">🖥 Helper LLM Local (Petit Modèle 1B–7B · 0 Quota)</div>
+            <div style="font-size:12px;color:var(--muted)">Utilise un petit modèle léger via LM Studio ou Ollama uniquement pour les résumés en direct et la synthèse Débat Éco (jamais pour le gros code).</div>
+          </div>
+          <button class="ap-pill" id="btn-probe-local">Détecter LM Studio / Ollama</button>
+        </div>
+        <div class="ap-grid-2">
+          <label class="row-between">
+            <span style="font-size:12px">Activer le helper local pour résumés & débats</span>
+            <input type="checkbox" id="chk-local-llm" ${project.localLlm?.enabled ? "checked" : ""} />
+          </label>
+          <div style="display:flex;gap:6px">
+            <input id="inp-local-ep" class="ap-input" value="${escapeHtml(project.localLlm?.endpoint || "http://127.0.0.1:1234/v1")}" placeholder="http://127.0.0.1:1234/v1" />
+            <input id="inp-local-model" class="ap-input" style="width:140px" value="${escapeHtml(project.localLlm?.model || "auto")}" placeholder="auto" />
+            <button class="ap-pill is-blue" id="btn-save-local">OK</button>
+          </div>
+        </div>
+        ${
+          state.localLlmStatus
+            ? `<div style="margin-top:6px;font-size:11.2px;color:${state.localLlmStatus.online ? "var(--green)" : "var(--muted)"}">
+                 ${state.localLlmStatus.online ? `✓ ${state.localLlmStatus.provider} en ligne (${state.localLlmStatus.models.slice(0, 3).join(", ") || "prêt"})` : "Aucun serveur local détecté (résumeur Rust déterministe utilisé automatiquement)."}
+               </div>`
+            : ""
+        }
+      </div>
+
+      <div class="ap-group-card">
+        <div style="font-weight:600;font-size:14px;margin-bottom:6px">Relais, Validation Humaine, Git Worktrees & Accès Fichiers</div>
+        <div class="row-between" style="flex-wrap:wrap">
+          <span style="font-size:12.5px;font-weight:500">Mode de déclenchement</span>
+          <div class="ap-seg">
+            <button class="ap-seg-btn ${(project.approvalMode || "auto") === "auto" ? "active" : ""}" data-set-approval="auto">⚡ Auto (direct)</button>
+            <button class="ap-seg-btn ${project.approvalMode === "gate" ? "active" : ""}" data-set-approval="gate">✋ Validation avant lancement</button>
+          </div>
+        </div>
+        <label class="row-between">
+          <span>🌿 Git Worktrees isolés en parallèle (zéro conflit quand Écriture ON)</span>
+          <input type="checkbox" id="chk-worktree" ${project.worktreeMode ? "checked" : ""} />
+        </label>
         <label class="row-between">
           <span>Passage de main automatique sur limite 5 h</span>
           <input type="checkbox" id="chk-failover" ${project.failover ? "checked" : ""} />
@@ -2008,6 +2153,9 @@ export function render() {
           <span class="ap-pill ${isRust ? "is-rust" : ""}" style="cursor:default" title="Moteur natif Rust teammates-core v${state.rustEngine?.version || "10.0.0"} (${state.rustEngine?.calls || 0} appels)">
             ${isRust ? `⚡ Rust · ${state.rustEngine?.avgLatencyMs || 0}ms` : "JS Eco"}
           </span>
+          <button class="ap-pill ${project.approvalMode === "gate" ? "is-amber" : ""}" id="btn-top-approval" title="Basculer entre exécution Auto et Validation humaine avant lancement">
+            ${project.approvalMode === "gate" ? "✋ Validation" : "⚡ Auto"}
+          </button>
           <button class="ap-pill ${isLite ? "is-green" : ""}" id="btn-top-claude-lite" title="Activer/Désactiver la protection quota Claude-Lite">
             🛡 ${isLite ? "Claude Lite" : "Claude Full"}
           </button>
@@ -2193,16 +2341,19 @@ function schedulePreflightEstimate(project) {
 async function submitQuickComposer(project) {
   const prompt = state.quickDraft.trim();
   if (!prompt || state.quickSending) return;
+  const execOverride = state.quickExecModeOverride || undefined;
   state.quickSending = true;
   state.quickDraft = "";
+  state.quickExecModeOverride = null;
   state.quickAcOpen = false;
   state.preflightEstimate = null;
-  showToast("Mission envoyée au Swarm…");
+  showToast(execOverride === "debate" ? "⚖️ Débat Éco lancé…" : "Mission envoyée au Swarm…");
   render();
   try {
     await callTool("teammates_swarm_run", {
       session_id: state.sessionId || undefined,
       prompt,
+      exec_mode: execOverride,
       cwd: project.path || undefined,
       async_ui: true,
     });
@@ -2318,7 +2469,11 @@ function bindEvents(project, snap) {
     el.addEventListener("click", () => {
       const pr = QUICK_PRESETS.find((x) => x.id === el.getAttribute("data-qc-preset"));
       if (!pr) return;
-      state.quickDraft = pr.prefix + state.quickDraft;
+      if (pr.execMode) {
+        state.quickExecModeOverride = state.quickExecModeOverride === pr.execMode ? null : pr.execMode;
+      } else {
+        state.quickDraft = pr.prefix + state.quickDraft;
+      }
       render();
       const ref = document.getElementById("qc-input");
       if (ref) {
@@ -2327,6 +2482,62 @@ function bindEvents(project, snap) {
       }
       schedulePreflightEstimate(project);
     });
+  });
+
+  // Approval Gate, Worktrees & Local Small LLM controls
+  document.getElementById("btn-top-approval")?.addEventListener("click", () => {
+    const next = project.approvalMode === "gate" ? "auto" : "gate";
+    saveProject({ approvalMode: next }, next === "gate" ? "✋ Validation humaine activée" : "⚡ Mode Auto activé");
+  });
+  document.querySelectorAll("[data-set-approval]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const mode = el.getAttribute("data-set-approval");
+      saveProject({ approvalMode: mode }, mode === "gate" ? "✋ Validation activée" : "⚡ Mode Auto activé");
+    });
+  });
+  document.getElementById("inp-gate-steer")?.addEventListener("input", (e) => (state.gateSteeringDraft = e.target.value));
+  document.getElementById("btn-gate-approve")?.addEventListener("click", () => {
+    const note = state.gateSteeringDraft.trim();
+    state.gateSteeringDraft = "";
+    callTool("teammates_eco_control", { action: "approve_gate", session_id: state.sessionId || undefined, steering_note: note || undefined, cwd: project.path || undefined });
+  });
+  document.getElementById("btn-gate-auto")?.addEventListener("click", () => {
+    const note = state.gateSteeringDraft.trim();
+    state.gateSteeringDraft = "";
+    callTool("teammates_eco_control", { action: "approve_gate", session_id: state.sessionId || undefined, steering_note: note || undefined, switch_auto: true, cwd: project.path || undefined });
+  });
+  document.getElementById("btn-gate-reject")?.addEventListener("click", () => {
+    state.gateSteeringDraft = "";
+    callTool("teammates_eco_control", { action: "reject_gate", session_id: state.sessionId || undefined });
+  });
+
+  document.getElementById("chk-worktree")?.addEventListener("change", (e) => {
+    saveProject({ worktreeMode: e.target.checked }, e.target.checked ? "🌿 Git Worktrees parallèles activés" : "Git Worktrees désactivés");
+  });
+  document.querySelectorAll("[data-wt-toggle]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.getAttribute("data-wt-toggle");
+      state.expandedWtId = state.expandedWtId === id ? null : id;
+      render();
+    });
+  });
+  document.querySelectorAll("[data-wt-apply]").forEach((el) => {
+    el.addEventListener("click", () => callTool("teammates_eco_control", { action: "apply_worktree", session_id: state.sessionId || undefined, worktree_id: el.getAttribute("data-wt-apply") }));
+  });
+  document.querySelectorAll("[data-wt-discard]").forEach((el) => {
+    el.addEventListener("click", () => callTool("teammates_eco_control", { action: "discard_worktree", session_id: state.sessionId || undefined, worktree_id: el.getAttribute("data-wt-discard") }));
+  });
+
+  document.getElementById("btn-probe-local")?.addEventListener("click", () => {
+    callTool("teammates_eco_control", { action: "probe_local_llm", session_id: state.sessionId || undefined, endpoint: project.localLlm?.endpoint });
+  });
+  document.getElementById("chk-local-llm")?.addEventListener("change", (e) => {
+    saveProject({ localLlm: { ...project.localLlm, enabled: e.target.checked } }, e.target.checked ? "🖥 Helper LLM local activé" : "Helper LLM local désactivé");
+  });
+  document.getElementById("btn-save-local")?.addEventListener("click", () => {
+    const endpoint = document.getElementById("inp-local-ep")?.value?.trim() || "http://127.0.0.1:1234/v1";
+    const model = document.getElementById("inp-local-model")?.value?.trim() || "auto";
+    saveProject({ localLlm: { ...project.localLlm, endpoint, model } }, "Configuration LLM local enregistrée");
   });
 
   document.querySelectorAll("[data-switch-tab]").forEach((el) => {
