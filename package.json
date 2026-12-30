@@ -1,0 +1,19 @@
+{
+  "name": "teammates",
+  "version": "10.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Spatial 3-AI Swarm Command Center with Rust Eco-Engine, Claude-Lite Guardian, BM25 Context Packer, and SHA-256 Cache for Google Antigravity.",
+  "scripts": {
+    "build:ui": "node ui-src/build.mjs",
+    "build:rust": "node scripts/build-rust.mjs",
+    "build": "npm run build:rust && npm run build:ui",
+    "test:rust": "cargo test --manifest-path rust-core/Cargo.toml",
+    "test:js": "node --test test/*.test.mjs",
+    "test": "npm run test:rust && npm run test:js",
+    "install:local": "node scripts/install-local.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

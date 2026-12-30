@@ -5,170 +5,260 @@
 <br />
 <br />
 
-<img src="assets/logo.svg" alt="Teammates Logo" width="76" height="76" />
+<img src="assets/logo.svg" alt="Teammates Logo" width="72" height="72" />
 
 # Teammates
 
-### **Spatial 3-AI Swarm Command Center for Google Antigravity**
+### **Gemini, ChatGPT & Claude. One Live Coding Cockpit.**
 
-**Orchestrate Gemini, ChatGPT (`@openai/codex`), and Claude (`@anthropic-ai/claude-code`) side-by-side in one live workspace — using your existing AI subscriptions with `$0` API keys.**
+Run AI coding agents in parallel inside Google Antigravity, review isolated Git diffs before applying, and slash CLI token overhead — **using your existing subscriptions with no API keys required**.
 
 <p>
-  <a href="https://github.com/BebinTailan/teammates/releases/latest">
-    <img src="https://img.shields.io/badge/version-9.1.0-5E8BFF?style=for-the-badge" alt="Version 9.1.0" />
+  <a href="https://github.com/BebinTailan/teammates/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/BebinTailan/teammates/ci.yml?branch=feat%2Fv10-rust-eco-engine&style=for-the-badge&label=CI" alt="CI Status" />
+  </a>
+  <a href="https://github.com/BebinTailan/teammates/tags">
+    <img src="https://img.shields.io/badge/release-v10.3.0-0A84FF?style=for-the-badge" alt="Version 10.3.0" />
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge" alt="MIT License" />
+    <img src="https://img.shields.io/badge/license-MIT-30D158?style=for-the-badge" alt="MIT License" />
   </a>
-  <img src="https://img.shields.io/badge/API%20Keys-%240%20Required-ECECF1?style=for-the-badge&labelColor=18181B" alt="$0 API Keys" />
-  <img src="https://img.shields.io/badge/Providers-Gemini%20%C2%B7%20ChatGPT%20%C2%B7%20Claude-D97757?style=for-the-badge&labelColor=18181B" alt="Gemini ChatGPT Claude" />
+  <img src="https://img.shields.io/badge/Rust%20Core-550%20KB%20%C2%B7%200%20Crates-F97316?style=for-the-badge&labelColor=141418" alt="Rust Core 550 KB Zero Crates" />
+  <img src="https://img.shields.io/badge/Tests-25%2F25%20Passing-30D158?style=for-the-badge&labelColor=141418" alt="25/25 Tests Passing" />
 </p>
 
 <p>
-  <a href="#-quick-start-30-seconds">Quick Start</a> ·
+  <a href="#-observed-benchmarks">Benchmarks</a> ·
+  <a href="#-quick-start">Quick Start</a> ·
   <a href="#-why-teammates">Why Teammates</a> ·
-  <a href="#-core-capabilities">Features</a> ·
+  <a href="#-live-spatial-cockpit">Cockpit</a> ·
   <a href="#-architecture">Architecture</a> ·
-  <a href="#-slash-commands--models">Commands & Models</a>
+  <a href="#-privacy--safety">Safety</a>
 </p>
+
+<br />
+
+<img src="assets/cockpit-showcase.jpg" alt="Teammates v10.3 Spatial Cockpit — Rust Core 0.5ms, Claude-Lite ON, -97% Token Burn" width="96%" />
 
 </div>
 
 ---
 
-## ⚡ Quick Start (30 Seconds)
+## ⚡ Observed Benchmarks
 
-Already paying for **ChatGPT Plus/Pro** or **Claude Pro/Max**? Stop paying twice for API tokens.
+Unisolated AI coding CLIs reload user MCP servers, plugins, slash commands, global memories, and multi-turn system prompts on every single call. **Teammates v10.3** isolates analysis runs with official CLI flags, packs only high-signal context via its Rust BM25 + Git diff engine, and protects your 5-hour Claude quota with **Claude-Lite Guardian**.
+
+| CLI Backend | Unisolated CLI Turn | Teammates v10.3 (Isolated) | Observed Reduction | What Drove It |
+| :--- | ---: | ---: | ---: | :--- |
+| **Claude Code CLI** | `197,900` total tokens | **`4,480` total tokens** | **−97.7%** | Zero-MCP/plugin isolation (`--strict-mcp-config`, `--disable-slash-commands`, `--tools ""`, compact `--system-prompt`) + `haiku` routing |
+| **OpenAI Codex CLI** | `145,100` total tokens | **`11,715` total** (`2,494` new uncached) | **−98.3% new** | Zero-bloat flags (`--ephemeral`, `--ignore-user-config`, `--no-read-memories`, `--no-subagents`, `--web-search disabled`) + prompt caching |
+
+| Rust Eco-Engine (`teammates-core`) | Measured Result |
+| :--- | ---: |
+| **Release binary size** | **550 KB** (LTO + stripped) |
+| **Third-party Rust dependencies** | **0** (100% `std`-only Rust) |
+| **Stdio JSON-Lines IPC latency** | **0.05 – 0.62 ms** avg |
+| **Automated verification** | **25 / 25 tests** (13 Rust + 12 Node/MCP) |
+| **Platform resilience** | Automatic feature-parity JS fallback |
+
+> [!NOTE]
+> These are **observed single-machine measurements** (`claude 2.1.358`, `codex 0.180.0`, Windows 11 x64). Token savings stem primarily from CLI isolation flags, model routing, and provider prompt caching — not from the Rust binary alone. Full methodology, exact flags, and reproduction commands live in **[BENCHMARKS.md](BENCHMARKS.md)**.
+
+---
+
+## 🚀 Quick Start
+
+> [!TIP]
+> **Already using VS Code, Cursor, or Antigravity extensions for Codex or Claude Code?**
+> Teammates **automatically discovers** the native `codex` and `claude` binaries bundled with your installed editor extensions (sorted by highest semantic version) — no extra `npm install -g` required!
+
+### 1. Clone, Build & Install Locally
 
 ```bash
-# 1. Install the official subscription CLIs (once) and sign in
+git clone https://github.com/BebinTailan/teammates.git
+cd teammates
+
+# Install UI bundler deps (once)
+cd ui-src && npm install && cd ..
+
+# Build the 550 KB Rust Eco-Engine + offline Cockpit UI
+npm run build
+
+# Install into ~/.gemini/config/plugins/teammates
+npm run install:local
+```
+
+### 2. Connect Subscriptions *(if not already signed in)*
+
+```bash
+# Optional global install if you don't use the VS Code extensions
 npm install -g @openai/codex @anthropic-ai/claude-code
 codex login
 claude auth login
-
-# 2. Install Teammates in Antigravity
-agy plugin install https://github.com/BebinTailan/teammates
 ```
 
-> **Tip:** You can also skip step 1's login commands and click **Connect ChatGPT** / **Connect Claude** directly inside the Teammates side panel after installing.
+### 3. Run Your First Eco-Swarm
 
-Then just ask Antigravity:
-- *"Open the Teammates Swarm workspace on the right"*
-- *"/claude review this architecture with Opus"*
-- *"/chatgpt benchmark and optimize this module with o3"*
-- *"Launch a balanced Swarm (`3 Claude + 2 GPT + 1 Gemini`) on this feature"*
+Ask Antigravity directly — or type right into the **Bottom Quick-Composer** in the right side pane:
 
----
+```text
+@gpt-master analyze the current git diff for performance regressions.
+@claude-lite-audit review the auth changes for security edge cases.
+```
 
-## 🔥 Why Teammates?
-
-Most multi-agent frameworks force you to manage separate API keys, pay unpredictable per-token bills, and read walls of terminal logs. **Teammates** turns the subscriptions you already pay for into a real-time, spatial 3-AI engineering team inside Antigravity.
-
-| Capability | Typical Multi-Agent Frameworks | **Teammates** |
-| :--- | :--- | :--- |
-| **API Billing** | Pay-per-token API keys (`$$$`) | **`$0` API keys** — runs directly on your ChatGPT & Claude subscriptions |
-| **Workspace UI** | Static CLI stdout logs | **Live Spatial Command Center** (`aux_pane`) with Graph & Honeycomb Hive views |
-| **Team Sizing** | Hardcoded static agents | **Elastic `0..N` Roster** per conversation (`5 Claude + 4 GPT + 1 Gemini`, etc.) |
-| **Quality Control** | Single-pass raw output | **Cross-Swarm Peer Jury (`/10`)** + V2 Auto-Adaptation across labs |
-| **Quota Protection** | Crashes when rate-limited | **5h Quota Load-Balancing** + **0-Token Detached Failover** via `Stop` hook |
-| **Conversation Hygiene** | Shared global state pollution | **Strictly Per-Discussion Scoped** (`session_id`) — `0` members on clean chats |
+Or click **`⚖️ Débat Éco`** in the cockpit to get a single-pass `PRO / HYBRID / CON` consensus across all active AIs in ≤ 100 words per agent.
 
 ---
 
-## ✨ Core Capabilities
+## ✨ Why Teammates?
 
-### 1. Spatial 3-AI Swarm Command Center
-Watch your agents collaborate side-by-side in Antigravity's right pane (`aux_pane`) with real-time **procedural Graph & Honeycomb Hive** geometry, `#seq` message boards, and live CLI token telemetry.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🤝 Multi-Lab Team, No API Keys</h3>
+      Orchestrate <strong>Gemini</strong>, <strong>ChatGPT (Codex)</strong>, and <strong>Claude (Claude Code)</strong> side-by-side using the subscriptions you already pay for — API key env vars are stripped automatically so nothing bills per-token by accident.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛡 Claude-Lite Guardian</h3>
+      Protect your 5-hour Claude quota automatically: offloads routine work to ChatGPT & Gemini, enforces a <code>Haiku</code> / <code>Sonnet</code> ceiling, caps Claude share %, and blocks implicit wake-ups during failover or peer jury.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌿 Isolated Parallel Git Worktrees</h3>
+      When write mode is enabled, each coding worker operates in its own detached <code>git worktree</code>. Inspect inline file diffs right in the side pane and click <strong>✓ Appliquer</strong> or <strong>✕ Rejeter</strong> cleanly.
+    </td>
+    <td width="50%" valign="top">
+      <h3>✋ Approval Gate + 1-Click Auto Mode</h3>
+      Switch instantly between <strong>⚡ Auto</strong> and <strong>✋ Validation</strong>. In Validation mode, Teammates pauses before invoking any external CLI — showing planned agents, estimated tokens, and a steering input at <strong>0 tokens spent</strong>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🦀 550 KB Zero-Dep Rust Eco-Engine</h3>
+      Persistent stdio sidecar powering Unicode token calibration, <strong>BM25 + Git Diff Priority context packing</strong>, <strong>SHA-256 disk cache + Singleflight coalescing</strong>, <code>.gitignore</code>-aware symbol scanning, and <strong>64-bit SimHash</strong> polarity-guarded advisory matching.
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚖️ Eco Debate & Local 1B–7B Helper</h3>
+      Run structured <strong>single-pass debates</strong> (≤ 100 words JSON per AI, zero extra synthesis call) and optionally connect a lightweight <strong>LM Studio / Ollama</strong> model (<code>127.0.0.1</code>) for zero-quota live summaries and rollups.
+    </td>
+  </tr>
+</table>
 
-### 2. Dynamic `0..N` Elastic Team Ratios
-Deploy the exact specialist team a task demands — no wasted tokens on simple chats (`0` members on clean discussions), and instant scaling for deep engineering tasks:
-- **Architecture & Security Audit**: `3 Claude Opus + 2 GPT o3 + 1 Gemini`
-- **Rapid Parallel Refactor**: `4 GPT Codex + 2 Claude Sonnet`
-- **1-on-1 Direct Model Mode**: Talk directly to ChatGPT or Claude inside the side panel using **`0` host tokens**.
+---
 
-### 3. Cross-Swarm Peer Jury & Auto-Adaptation
-Models from different labs don't just answer in silos — they **critique, score (`/10`), and refine** each other's work before synthesizing the final output, eliminating blind spots and single-model bias.
+## 🎛️ Live Spatial Cockpit
 
-### 4. 5h Quota Load-Balancing & 0-Token Auto-Failover
-Teammates tracks real subscription CLI usage and balances load across your connected accounts. A native lifecycle `Stop` hook automatically resumes interrupted turns and triggers a lease-protected detached relay (`runs/<session_id>.lock`) when your host model hits quota limits.
+Every conversation gets its own isolated side-pane cockpit (`aux_pane`), cleanly scoped by `session_id`:
+
+| Tab | What You Get |
+| :--- | :--- |
+| **Swarm** | Clean color-only 3-AI Constellation & Honeycomb Hive, pulsing blue thinking halos + live stopwatches (`12s`), **Live Action Summaries** feed, **Session Token Telemetry Bar** (new vs prompt-cached vs saved), inline **Approval Gate** & **Worktree Diff** cards, **Eco Debate** consensus board, `⌘K` Command Palette, and **Bottom Quick-Composer** with `@handle` autocomplete + 0-token pre-flight cost chip. |
+| **Économie** | Transparent 5-source token-savings breakdown (`Zero-MCP Isolation`, `BM25`, `Prompt-Cache`, `SHA-256 Cache`, `Claude-Lite`), **Claude-Lite Guardian** sliders, **300-minute rolling 5h local quota sparklines** with exact recovery countdown (`+X u in Y min`), and live auto-learned **3×6 Competence Matrix Heatmap**. |
+| **Configuration** | Multi-project profiles, 4 orchestration strategies, per-cluster Master/Worker model pickers, CLI auto-discovery status & live ping, **Shared Project Memory (ADR)** editor, **Local Small-LLM Helper** detector, Git Worktree toggle, and file permission levels. |
+| **Traces** | Append-only zero-scroll-jump technical journal with cluster filters, real-time search, **Session Switcher**, safe Markdown rendering, and 1-click **Markdown / JSON Export**. |
 
 ---
 
 ## 🧭 Architecture
 
 ```mermaid
-flowchart LR
-    U[Developer in Antigravity] --> H[Host Agent · Gemini]
-    H <-->|MCP · session_id scoped| S[Teammates MCP Server]
+flowchart TD
+    H[Antigravity Host · Gemini] <-->|MCP JSON-RPC · session_id scoped| S[Modular Node.js MCP Server]
+    S <--> UI[4-Tab Spatial Cockpit · Single-File Offline HTML]
+    S <-->|Stdio JSON-Lines · <1ms| R[Rust Core · teammates-core · 550 KB · 0 Crates]
 
-    subgraph Cockpit ["Right Side Pane (aux_pane)"]
-        UI[Spatial Graph & Honeycomb Hive · Live Telemetry]
+    subgraph RustEngine ["Rust Eco-Engine (with Transparent JS Parity Fallback)"]
+        R1[BM25 + Git Diff Priority Packer]
+        R2[SHA-256 Cache + Polarity-Guarded SimHash]
+        R3[Repo Symbol Scanner + Eco-Router]
     end
-    S <--> UI
+    R --- RustEngine
 
-    subgraph Workers ["Elastic 1..N Subscription Workers ($0 API Keys)"]
-        C1[OpenAI Codex CLI · ChatGPT Subscription]
-        C2[Claude Code CLI · Claude Subscription]
-        C3[Gemini Specialists · Host Model]
-    end
+    S -->|Zero-Bloat Isolation + JSONL Stream| C1[OpenAI Codex CLI · ChatGPT]
+    S -->|Zero-MCP Isolation + Stream-JSON| C2[Claude Code CLI · Claude-Lite]
+    S -.->|Optional 0-Quota · 127.0.0.1| L[Local 1B-7B Helper · LM Studio / Ollama]
 
-    S --> C1
-    S --> C2
-    S --> C3
-
-    C1 --> J[Cross-Swarm Peer Jury /10 & Synthesis]
-    C2 --> J
-    C3 --> J
-    J --> H
-
-    HOOK[Lifecycle Stop Hook · Auto-Resume & 0-Token Failover] -.-> S
+    C1 & C2 -->|Optional Parallel Write Mode| W[Detached Git Worktrees]
+    W --> D[Inline Diff Review · Apply / Reject]
 ```
 
 ---
 
-## 🎛️ Slash Commands & Models
+## 🔒 Privacy & Safety
 
-### Built-in Slash Skills & Subagents
+Teammates is engineered with explicit, verifiable execution boundaries (full details in **[SECURITY.md](SECURITY.md)**):
 
-| Trigger | Action |
-| :--- | :--- |
-| `/chatgpt` | Run a task directly on your connected **ChatGPT** subscription (supports effort levels `low`, `medium`, `high`) |
-| `/claude` | Run a task directly on your connected **Claude** subscription |
-| **Swarm Mode** | Ask to run a Swarm (or specify a custom ratio like *"4 Claude + 3 GPT"*) to launch parallel multi-lab orchestration |
-
-### Supported Subscription Models
-
-| Provider | CLI Backend | Ready-to-Use Models |
-| :--- | :--- | :--- |
-| **ChatGPT (OpenAI)** | `@openai/codex` (`codex login`) | `gpt-5.4`, `gpt-5.3-codex`, `gpt-5.4-mini`, `o3`, `o4-mini`, plus live model discovery & any custom model ID |
-| **Claude (Anthropic)** | `@anthropic-ai/claude-code` (`claude auth login`) | `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-sonnet-5-5`, `haiku`, plus any custom model ID |
-| **Gemini (Google)** | Native Antigravity Host | Runs natively alongside your connected CLIs |
+- **No workspace binary hijacking**: CLI discovery never executes binaries located inside cloned project folders.
+- **Loopback-only Local LLM**: Local model endpoints are strictly restricted to `127.0.0.1` / `localhost`.
+- **Secret redaction**: Live streaming previews and Markdown exports mask common key/token patterns (`sk-*`, `ghp_*`, `AIza*`, `AKIA*`, `Bearer *`).
+- **Clear scope of Git worktrees**: Worktrees isolate **file edits** between concurrent workers; they do not replace OS process sandboxing, and merge conflicts can still surface cleanly at Apply time.
+- **Hardened lifecycle hooks**: The `Stop` hook only triggers 0-token failover on explicit provider quota exhaustion (`429`, `RESOURCE_EXHAUSTED`, `rate_limit`, `insufficient_quota`) with a 1-hop dedup lock.
 
 ---
 
-## 🧩 Plugin Structure
+## 📚 Technical Reference
+
+<details>
+<summary><strong>MCP Tools Exposed by <code>teammates_teammates</code></strong></summary>
+
+| Tool | Purpose |
+| :--- | :--- |
+| `teammates_open` | Open or focus the right-pane Spatial Cockpit (`swarm`, `eco`, `config`, `traces`) scoped to `session_id` |
+| `teammates_swarm_run` | Execute an eco-optimized `auto`, `swarm`, `normal`, `direct`, or `debate` mission with live streaming |
+| `teammates_eco_control` | Toggle Claude-Lite, run 0-token `estimate_mission` pre-flight, approve/reject gates, apply/discard Git worktrees, probe local LLMs, clear cache, or export Markdown/JSON |
+| `teammates_agent_control` | Spawn default masters, add/remove workers, override per-agent model/effort, or send direct inter-agent messages |
+| `teammates_project_config` | Manage per-project profiles, strategies, ADR memory items, competence matrix, and quota cooldowns |
+| `teammates_swarm_state` | Read-only poll of live session graph, streaming previews, quota sparklines, and savings ledger |
+| `teammates_status` / `teammates_ping` | Inspect auto-discovered CLI paths, login status, Rust latency, and run lightweight connectivity pings |
+| `teammates_ask` / `teammates_panel` | Direct single-agent query with failover or legacy panel orchestration |
+| `teammates_setup_cli` | One-click terminal onboarding for `codex login` and `claude auth login` |
+
+</details>
+
+<details>
+<summary><strong>Slash Commands & Subagents</strong></summary>
+
+| Trigger | Behavior |
+| :--- | :--- |
+| `/chatgpt` | Run a direct 1-on-1 session on your connected **ChatGPT** subscription (supports effort `low`/`medium`/`high` & any model ID) |
+| `/claude` | Run a direct 1-on-1 session on your connected **Claude** subscription |
+| `/teammates` | Launch the full multi-lab Eco-Swarm side-by-side in the right pane |
+
+</details>
+
+<details>
+<summary><strong>Repository Structure & Development Commands</strong></summary>
 
 ```text
 teammates/
-├── plugin.json           # Antigravity plugin manifest (v9.1.0)
-├── mcp_config.json       # Local Node.js MCP server (${PLUGIN_ROOT}, ${PLUGIN_DATA})
-├── hooks.json            # SessionStart & Stop lifecycle hooks (auto-resume / failover)
-├── server/index.mjs      # Swarm orchestrator, CLI runners, Peer Jury & telemetry engine
-├── ui/app.html           # Bundled offline Spatial Swarm Cockpit (zero external CDNs)
-├── ui-src/               # Front-end source & build script
-├── skills/               # /teammates, /chatgpt, and /claude skills
-├── agents/               # chatgpt-subscription & claude-subscription subagents
-└── rules/AGENTS.md       # Always-on scoping & offloading rules
+├── rust-core/            # Zero-dependency Rust Eco-Engine (13 unit tests)
+├── server/               # 9 modular ES MCP server modules (streaming, worktrees, local LLM, eco-router)
+├── ui-src/               # Spatial Cockpit source & single-file esbuild bundler -> ui/app.html
+├── scripts/              # Lifecycle hooks (on-session, on-stop), Rust builder & local installer
+├── test/                 # Node.js / MCP / Rust-parity / Git-worktree test suite (12 tests)
+├── .github/workflows/    # Cross-platform CI (Windows, macOS, Linux) + automated tag binary releases
+├── BENCHMARKS.md         # Observed methodology & local reproduction steps
+├── SECURITY.md           # Threat model, isolation boundaries & responsible disclosure
+└── CONTRIBUTING.md       # Local build workflow & PR guidelines
 ```
+
+```bash
+npm run build         # Compile Rust release binary (bin/teammates-core) + bundle ui/app.html
+npm test              # Run all 13 Rust unit tests + 12 Node/MCP integration tests
+npm run install:local # Install/update locally in ~/.gemini/config/plugins/teammates
+```
+
+</details>
 
 ---
 
-## 🤝 Contributing & Support
+## 🤝 Contributing & Community
 
-Found a bug, want to add a new CLI provider, or have an idea for the spatial UI?
-- **Star this repo** ⭐ if Teammates saves you API costs or levels up your multi-AI workflow.
-- **Open an issue** or submit a **Pull Request** on [GitHub](https://github.com/BebinTailan/teammates).
+Teammates is open-source under the **MIT License**. See **[CONTRIBUTING.md](CONTRIBUTING.md)** to run the Rust + Node test suite locally and submit your first PR, or explore **[CHANGELOG.md](CHANGELOG.md)** for full release notes.
 
-## 📄 License
+<div align="center">
 
-Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
+**If Teammates helped you ship faster while protecting your AI quotas, consider giving it a ⭐ on GitHub!**
+
+</div>

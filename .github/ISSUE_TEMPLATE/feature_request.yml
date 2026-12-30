@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new optimization, provider adapter, or cockpit capability
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or opportunity
+      description: What workflow friction or token/quota bottleneck does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed design
+      description: Describe the ideal UX, CLI flag, or Rust/server enhancement.
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be interested in submitting a PR for this feature

@@ -1,0 +1,83 @@
+name: CI & Cross-Platform Release
+
+on:
+  push:
+    branches: [main, "feat/**", "release/**"]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Build & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust-core/Cargo.toml
+
+      - name: Build Rust release binary (teammates-core)
+        run: npm run build:rust
+
+      - name: Install UI build dependencies & bundle UI
+        working-directory: ui-src
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          node build.mjs
+
+      - name: Run Node.js & MCP integration test suite
+        run: npm run test:js
+
+      - name: Verify plugin manifests parse cleanly
+        run: |
+          node -e "for (const f of ['plugin.json','mcp_config.json','hooks.json','package.json']) JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('All manifests valid');"
+
+      - name: Upload teammates-core artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teammates-core-${{ matrix.os }}
+          path: bin/teammates-core*
+
+  release:
+    name: Publish GitHub Release
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download compiled Rust binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Package release binaries
+        run: |
+          mkdir -p dist
+          cp release-artifacts/teammates-core-ubuntu-latest/teammates-core dist/teammates-core-linux-x64
+          cp release-artifacts/teammates-core-macos-latest/teammates-core dist/teammates-core-macos-arm64
+          cp release-artifacts/teammates-core-windows-latest/teammates-core.exe dist/teammates-core-windows-x64.exe
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

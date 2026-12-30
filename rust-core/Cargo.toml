@@ -1,0 +1,17 @@
+[package]
+name = "teammates-core"
+version = "10.3.0"
+edition = "2021"
+description = "Zero-dependency Rust optimization engine for Teammates: BM25 context packing, token calibration, workspace indexing, SHA-256 cache, and Claude-Lite eco-routing."
+license = "MIT"
+
+[[bin]]
+name = "teammates-core"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
