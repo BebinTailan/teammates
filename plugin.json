@@ -2,15 +2,15 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "teammates",
   "displayName": "Teammates",
-  "version": "9.1.0",
+  "version": "10.0.0",
   "author": "bebintailan",
-  "homepage": "https://github.com/bebintailan/teammates",
-  "repository": "https://github.com/bebintailan/teammates",
-  "description": "Apple-grade Spatial 3-AI Swarm Command Center & Configuration Cockpit for your connected AI subscriptions (OpenAI Codex CLI & Anthropic Claude Code CLI) — live underlying model discovery (GPT-6.3-Astra, GPT-6.2-Sol, Opus 5.6, Sonnet 5.6), zero-collision spatial geometry, 5h quota load-balancing, and zero paid API keys.",
+  "homepage": "https://github.com/BebinTailan/teammates",
+  "repository": "https://github.com/BebinTailan/teammates",
+  "description": "Spatial 3-AI Swarm Command Center & Rust-Accelerated Eco-Engine for Google Antigravity — Claude-Lite Guardian, BM25 context compression, SHA-256 response cache, 300-minute rolling 5h quota balancing, and zero paid API keys.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Ouvre l'espace Swarm Teammates à droite",
-    "Configure l'équilibrage de charge 5h entre ChatGPT et Claude",
-    "Lance un Swarm équilibré sur ce projet"
+    "Active Claude-Lite Guardian et affiche les économies de tokens",
+    "Lance un Swarm éco équilibré sur ce projet"
   ]
 }
