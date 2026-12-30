@@ -32,7 +32,7 @@ process.stdin.on("end", () => {
           cwd: String(payload.cwd || ""),
           updatedAt: new Date().toISOString(),
         }),
-        "utf8"
+        { encoding: "utf8", mode: 0o600 }
       );
     }
   } catch {

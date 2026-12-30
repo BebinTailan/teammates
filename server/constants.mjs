@@ -6,7 +6,7 @@ const __dirname = path.dirname(__filename);
 
 export const PLUGIN_ROOT = path.resolve(__dirname, "..");
 export const SERVER_NAME = "teammates";
-export const SERVER_VERSION = "11.1.0";
+export const SERVER_VERSION = "11.1.1";
 export const DEFAULT_TIMEOUT_SEC = 110;
 export const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
 export const STATUS_CACHE_TTL_MS = 15 * 1000;

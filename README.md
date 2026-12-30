@@ -18,7 +18,7 @@ Run AI coding agents in parallel inside Google Antigravity, review isolated Git 
     <img src="https://img.shields.io/github/actions/workflow/status/BebinTailan/teammates/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" />
   </a>
   <a href="https://github.com/BebinTailan/teammates/tags">
-    <img src="https://img.shields.io/badge/release-v11.1.0-0A84FF?style=for-the-badge" alt="Version 11.1.0" />
+    <img src="https://img.shields.io/badge/release-v11.1.1-0A84FF?style=for-the-badge" alt="Version 11.1.1" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -38,7 +38,7 @@ Run AI coding agents in parallel inside Google Antigravity, review isolated Git 
 
 <br />
 
-<img src="assets/cockpit-showcase.jpg" alt="Teammates v10.3 Spatial Cockpit — Rust Core 0.5ms, Claude-Lite ON, -97% Token Burn" width="96%" />
+<img src="assets/cockpit-showcase.jpg" alt="Teammates v11 Spatial Cockpit — Rust Core, Claude-Lite ON, -97% Token Burn" width="96%" />
 
 </div>
 
@@ -46,9 +46,9 @@ Run AI coding agents in parallel inside Google Antigravity, review isolated Git 
 
 ## ⚡ Observed Benchmarks
 
-Unisolated AI coding CLIs reload user MCP servers, plugins, slash commands, global memories, and multi-turn system prompts on every single call. **Teammates v10.3** isolates analysis runs with official CLI flags, packs only high-signal context via its Rust BM25 + Git diff engine, and protects your 5-hour Claude quota with **Claude-Lite Guardian**.
+Unisolated AI coding CLIs reload user MCP servers, plugins, slash commands, global memories, and multi-turn system prompts on every single call. **Teammates v11** isolates analysis runs with official CLI flags, packs only high-signal context via its Rust BM25 + Git diff engine, and protects your 5-hour Claude quota with **Claude-Lite Guardian**.
 
-| CLI Backend | Unisolated CLI Turn | Teammates v10.3 (Isolated) | Observed Reduction | What Drove It |
+| CLI Backend | Unisolated CLI Turn | Teammates v11 (Isolated) | Observed Reduction | What Drove It |
 | :--- | ---: | ---: | ---: | :--- |
 | **Claude Code CLI** | `197,900` total tokens | **`4,480` total tokens** | **−97.7%** | Zero-MCP/plugin isolation (`--strict-mcp-config`, `--disable-slash-commands`, `--tools ""`, compact `--system-prompt`) + `haiku` routing |
 | **OpenAI Codex CLI** | `145,100` total tokens | **`11,715` total** (`2,494` new uncached) | **−98.3% new** | Zero-bloat flags (`--ephemeral`, `--ignore-user-config`, `--no-read-memories`, `--no-subagents`, `--web-search disabled`) + prompt caching |
@@ -233,10 +233,10 @@ Teammates is engineered with explicit, verifiable execution boundaries (full det
 ```text
 teammates/
 ├── rust-core/            # Zero-dependency Rust Eco-Engine (13 unit tests)
-├── server/               # 9 modular ES MCP server modules (streaming, worktrees, local LLM, eco-router)
+├── server/               # 11 modular ES MCP server modules (streaming, worktrees, journal, playbooks, eco-router)
 ├── ui-src/               # Spatial Cockpit source & single-file esbuild bundler -> ui/app.html
-├── scripts/              # Lifecycle hooks (on-session, on-stop), Rust builder & local installer
-├── test/                 # Node.js / MCP / Rust-parity / Git-worktree test suite (12 tests)
+├── scripts/              # Lifecycle hooks, Marketplace validator, Rust builder, Doctor & Benchmarks
+├── test/                 # Node.js / MCP / Rust-parity / Worktree / Playbooks test suite (15 Node + 13 Rust tests)
 ├── .github/workflows/    # Cross-platform CI (Windows, macOS, Linux) + automated tag binary releases
 ├── BENCHMARKS.md         # Observed methodology & local reproduction steps
 ├── SECURITY.md           # Threat model, isolation boundaries & responsible disclosure

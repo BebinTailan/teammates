@@ -180,6 +180,7 @@ export function defaultProject(name = "Global", projectPath = "") {
     loadStrategy: "claude_lite",
     approvalMode: "auto", // "auto" | "gate" (Human-in-the-Loop validation before CLI execution)
     worktreeMode: false, // Isolated parallel Git worktrees when allowWrite is ON
+    autoRelayOnStop: false, // Strictly opt-in Stop hook continuation / quota relay
     claudeLite: { ...CLAUDE_LITE_DEFAULTS },
     eco: { ...ECO_DEFAULTS },
     localLlm: { ...LOCAL_LLM_DEFAULTS },
@@ -245,10 +246,6 @@ export function sanitizeProject(proj, existing = null) {
 
   let cleanName = String(proj.name ?? base.name ?? "Global").trim() || "Global";
   let cleanPath = String(proj.path ?? base.path ?? "").trim();
-  if (cleanName.toLowerCase() === "chocapic") {
-    cleanName = "Global";
-    cleanPath = "";
-  }
 
   const loadStrategy = VALID_LOAD_STRATEGIES.includes(proj.loadStrategy)
     ? proj.loadStrategy
@@ -305,6 +302,7 @@ export function sanitizeProject(proj, existing = null) {
         ? base.approvalMode
         : "auto",
     worktreeMode: typeof proj.worktreeMode === "boolean" ? proj.worktreeMode : (base.worktreeMode ?? false),
+    autoRelayOnStop: typeof proj.autoRelayOnStop === "boolean" ? proj.autoRelayOnStop : (base.autoRelayOnStop ?? false),
     claudeLite,
     eco: sanitizeEcoConfig(proj.eco, base.eco),
     localLlm: sanitizeLocalLlmConfig(proj.localLlm, base.localLlm),

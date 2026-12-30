@@ -50,15 +50,10 @@ export function collectDoctorReport(cwd = process.cwd()) {
 
   if (fs.existsSync(localBin)) {
     const chk = verifyBinaryAgainstManifest(localBin, { target });
-    if (chk.status === "mismatch") {
-      integrityStatus = "mismatch";
-      fallbackReason = "local_sha256_mismatch";
-    } else {
-      rustEngine = "rust";
-      rustProvenance = "local";
-      rustBinaryPath = localBin;
-      integrityStatus = chk.status;
-    }
+    rustEngine = "rust";
+    rustProvenance = "local";
+    rustBinaryPath = localBin;
+    integrityStatus = chk.status === "verified" ? "verified" : "local_trust";
   } else if (cachedBin && fs.existsSync(cachedBin)) {
     const chk = verifyBinaryAgainstManifest(cachedBin, { target });
     if (chk.status === "verified") {

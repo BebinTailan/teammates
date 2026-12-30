@@ -18,16 +18,13 @@ function findRustBinaryInfo() {
     return { path: null, provenance: "js_fallback", integrityStatus: "forced_js" };
   }
   const target = getTargetKey();
-  // 1. Local / env / cargo candidates (reject if manifest pins a different SHA-256)
+  // 1. Local / env / cargo dev builds (local_trust — or verified if byte-identical to release manifest)
   for (const cand of CORE_BIN_CANDIDATES) {
     try {
       if (fs.existsSync(cand.path) && fs.statSync(cand.path).isFile()) {
         const chk = verifyBinaryAgainstManifest(cand.path, { manifestPath: DEFAULT_MANIFEST_PATH, target });
-        if (chk.status === "mismatch" && cand.provenance === "local") {
-          logErr(`Rust core SHA-256 mismatch on ${cand.path} — falling back.`);
-          continue;
-        }
-        return { path: cand.path, provenance: cand.provenance, integrityStatus: chk.status };
+        const status = chk.status === "verified" ? "verified" : "local_trust";
+        return { path: cand.path, provenance: cand.provenance, integrityStatus: status };
       }
     } catch {
       // ignore
