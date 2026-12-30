@@ -2,6 +2,13 @@
 
 All notable changes to **Teammates** are documented in this file.
 
+## [11.1.1] - 2026-12-30
+
+### Hardened (Zero Behavioral Changes — Marketplace Final Polish)
+- **Pinned Real Cross-Platform Release SHA-256 Checksums (`rust-core/checksums.json`)**: populated exact SHA-256 digests and byte sizes from GitHub Actions `v11.1.0` release assets (`win32-x64`, `linux-x64`, `darwin-arm64`) while distinguishing `local_trust` dev builds from strictly verified distributed binaries.
+- **MCP Tool Safety Annotations (`server/index.mjs`)**: declared standard MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on all 11 tools.
+- **UI & Hook Hygiene**: added single-quote escaping (`&#39;`) and `..` link guards in `ui-src/app.js`, persisted `autoRelayOnStop: false` in `server/store.mjs`, removed legacy dev string, set `0o600` mode in `scripts/on-session.mjs`, and added empty-args `teammates_open({})` (< 1 MiB) + non-git archive scan checks in `scripts/validate-plugin.mjs`.
+
 ## [11.1.0] - 2026-12-30
 
 ### Added

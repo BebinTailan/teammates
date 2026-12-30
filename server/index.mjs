@@ -156,7 +156,8 @@ export const TOOLS = [
     name: "teammates_open",
     title: "Teammates",
     description:
-      "Open or focus the Teammates v10 Spatial Swarm & Eco Cockpit in the right side pane (`aux_pane`), scoped to `session_id`.",
+      "Open or focus the Teammates v11.1 Spatial Swarm & Eco Cockpit in the right side pane (`aux_pane`), scoped to `session_id`.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -180,6 +181,7 @@ export const TOOLS = [
     name: "teammates_swarm_run",
     description:
       "Run an eco-optimized Multi-Swarm, Normal, or Direct 1-on-1 mission across Gemini, ChatGPT, and Claude with Rust BM25 context packing, SHA-256 caching, and Claude-Lite protection.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -225,6 +227,7 @@ export const TOOLS = [
   {
     name: "teammates_agent_control",
     description: "Control individual Swarm agents: set model/effort, add/remove agents, initialize default masters, or send direct inter-agent messages.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -248,7 +251,8 @@ export const TOOLS = [
   },
   {
     name: "teammates_eco_control",
-    description: "Manage Rust Eco-Engine, Claude-Lite Guardian, SHA-256 response cache, session Markdown/JSON export, and explicit stale-run resume.",
+    description: "Manage Rust Eco-Engine, Claude-Lite Guardian, SHA-256 response cache, worktree verify/apply/rollback, playbooks, doctor diagnostics, and selective resume.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -302,6 +306,7 @@ export const TOOLS = [
   {
     name: "teammates_setup_cli",
     description: "One-click onboarding for ChatGPT (`codex login`) and Claude (`claude auth login`) or status refresh.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -315,6 +320,7 @@ export const TOOLS = [
   {
     name: "teammates_swarm_state",
     description: "Read-only poll of live Multi-Swarm graph state, messages, quota telemetry, and savings ledger.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -328,6 +334,7 @@ export const TOOLS = [
   {
     name: "teammates_project_config",
     description: "Manage per-project settings, Claude-Lite/Eco policies, shared ADR memory, competence matrix, quota cooldowns, and history.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -351,16 +358,19 @@ export const TOOLS = [
   {
     name: "teammates_status",
     description: "Check subscription login status, CLI versions, Rust core telemetry, and 5h quota health.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: { force_refresh: { type: "boolean" } } },
   },
   {
     name: "teammates_ping",
     description: "Run a lightweight live connectivity ping to ChatGPT and/or Claude.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: { type: "object", properties: { target: { type: "string", enum: ["all", "chatgpt", "claude"] } } },
   },
   {
     name: "teammates_ask",
     description: "Ask a single teammate ('chatgpt', 'claude', or 'auto') with caching, context packing, and quota failover.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -381,6 +391,7 @@ export const TOOLS = [
   {
     name: "teammates_panel",
     description: "Run a configured team session (`multiswarm`, `panel`, `leader_review`, `pipeline`, `relay`).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {

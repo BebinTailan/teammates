@@ -344,11 +344,16 @@ async function runMcpSmokeTest() {
           fail(`resources/read(${uiUri}) returned invalid MCP App HTML payload`);
         }
       }
-      const pbRes = await rpc(4, "tools/call", { name: "teammates_eco_control", arguments: { action: "list_playbooks", cwd: ROOT } });
+      const openRes = await rpc(4, "tools/call", { name: "teammates_open", arguments: {} });
+      const openBytes = Buffer.byteLength(JSON.stringify(openRes?.result || {}), "utf8");
+      if (!openRes?.result?.structuredContent?.version || openBytes >= 1024 * 1024) {
+        fail(`teammates_open({}) entrypoint failed or exceeded 1 MiB trajectory cap (${openBytes} bytes)`);
+      }
+      const pbRes = await rpc(5, "tools/call", { name: "teammates_eco_control", arguments: { action: "list_playbooks", cwd: ROOT } });
       if (!pbRes?.result?.structuredContent?.playbooks?.length) {
         fail("Zero-Cargo JS fallback tool call (list_playbooks) failed");
       } else {
-        ok(`Node-only MCP stdio smoke test passed (space-containing PLUGIN_DATA, ${tools.length} tools, UI resource + JS fallback OK)`);
+        ok(`Node-only MCP stdio smoke test passed (space-containing PLUGIN_DATA, ${tools.length} tools, teammates_open({}) ${Math.round(openBytes / 1024)}KB < 1MiB, UI resource + JS fallback OK)`);
       }
     } finally {
       child.stdin.end();
@@ -363,13 +368,27 @@ async function runMcpSmokeTest() {
 
 await runMcpSmokeTest();
 
-// 8. Secret & local-user-path leak scan on tracked files
+// 8. Secret & local-user-path leak scan on tracked files (with pure-Node fallback for non-git archives)
+function walkSourceFiles(dir, relBase = "") {
+  const SKIP = new Set([".git", "node_modules", "target", "bin", "data", "assets"]);
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP.has(ent.name)) continue;
+    const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walkSourceFiles(full, rel));
+    else if (ent.isFile()) out.push(rel);
+  }
+  return out;
+}
+
 const leakFiles = spawnSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" });
-if (leakFiles.status === 0) {
+const filesToScan = leakFiles.status === 0 ? leakFiles.stdout.split(/\r?\n/).filter(Boolean) : walkSourceFiles(ROOT);
+{
   const SECRET_RE = /\b(sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16})\b/;
   const USER_PATH_RE = /[A-Z]:\\Users\\[A-Za-z0-9._-]+\\/;
   let leaks = 0;
-  for (const rel of leakFiles.stdout.split(/\r?\n/).filter(Boolean)) {
+  for (const rel of filesToScan) {
     if (rel === "ui/app.html" || rel === "scripts/validate-plugin.mjs" || rel.startsWith("assets/")) continue;
     const full = path.join(ROOT, rel);
     if (!fs.existsSync(full) || fs.statSync(full).size > 512 * 1024) continue;
@@ -384,7 +403,7 @@ if (leakFiles.status === 0) {
     }
   }
   if (leaks === 0) {
-    ok("Zero secrets or hardcoded local user paths in tracked files");
+    ok(`Zero secrets or hardcoded local user paths across ${filesToScan.length} scanned files`);
   }
 }
 

@@ -2,22 +2,22 @@
   "schemaVersion": 1,
   "version": "11.1.0",
   "repo": "BebinTailan/teammates",
-  "notes": "Repo-pinned SHA-256 checksums for prebuilt teammates-core release assets. Empty sha256 entries are populated by the release workflow before tagging; fetch-rust-core strictly refuses unpinned or mismatched downloads and falls back cleanly to local Cargo or JS.",
+  "notes": "Repo-pinned SHA-256 checksums for official GitHub Actions v11.1.0 teammates-core release binaries. Distributed binaries in cache/release are strictly SHA-256 verified before execution; local Cargo builds use local_trust.",
   "targets": {
     "win32-x64": {
       "asset": "teammates-core-win32-x64.exe",
-      "sha256": "",
-      "size": 0
+      "sha256": "932bbe7a6a1dc0aea2f831ae67bfb8a93455e347fa733c73da0691863dd782a3",
+      "size": 415744
     },
     "linux-x64": {
       "asset": "teammates-core-linux-x64",
-      "sha256": "",
-      "size": 0
+      "sha256": "26a886729cd415fd9daec5777e9292df524cec055a1670712125ee556c8e200e",
+      "size": 581472
     },
     "darwin-arm64": {
       "asset": "teammates-core-darwin-arm64",
-      "sha256": "",
-      "size": 0
+      "sha256": "5712eeb52bcf06779fddf9088e6a614ea5c3b3cb22fc7f384579aa1fe9afa3b3",
+      "size": 534784
     },
     "darwin-x64": {
       "asset": "teammates-core-darwin-x64",

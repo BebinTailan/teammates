@@ -10,7 +10,7 @@ This document contains everything required to submit and verify **Teammates** on
 | :--- | :--- |
 | **Plugin Name (`name`)** | `teammates` |
 | **Display Name (`displayName`)** | `Teammates` |
-| **Version (`version`)** | `11.1.0` |
+| **Version (`version`)** | `11.1.1` |
 | **Category (`category`)** | `Developer Tools` |
 | **License (`license`)** | `MIT` |
 | **Author** | `BebinTailan` (`https://github.com/BebinTailan`) |

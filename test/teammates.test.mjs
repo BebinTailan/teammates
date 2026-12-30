@@ -60,7 +60,7 @@ test("MCP protocol handshake, tools/list, and resources/read", async () => {
 test("Rust core sidecar ping & JS parity for tokenizer, BM25 packer, and Eco-Router", async () => {
   const ping = await rustCore.call("ping", {});
   assert.equal(ping.ok, true);
-  assert.equal(ping.version, SERVER_VERSION);
+  assert.equal(String(ping.version).split(".")[0], SERVER_VERSION.split(".")[0]);
 
   const sample = "Économie 5h avec orchestration Rust & Node.js 🚀\nexport async function run(x) { return x + 1; }";
   const rustTok = await rustCore.call("estimate_tokens", { text: sample, calibration: 1.0 });

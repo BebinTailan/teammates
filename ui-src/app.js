@@ -88,7 +88,8 @@ function escapeHtml(s) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function truncateText(s, maxLen) {
@@ -113,6 +114,7 @@ function renderSafeMarkdown(rawText) {
   // Make repo relative file paths inside backticks clickable to open directly in Antigravity!
   work = work.replace(/`([a-zA-Z0-9_./-]+\.(?:mjs|js|ts|tsx|jsx|rs|py|go|json|md|yml|yaml|toml|html|css))(?::(\d+))?`/g, (_, fp, ln) => {
     const label = ln ? `${fp}:${ln}` : fp;
+    if (fp.includes("..") || fp.startsWith("/")) return `<code>${label}</code>`;
     return `<code class="file-chip-link" data-open-file="${fp}" title="Ouvrir ${fp} dans Antigravity">${label}</code>`;
   });
   work = work.replace(/`([^`\n]+)`/g, "<code>$1</code>");
@@ -359,7 +361,7 @@ const state = {
   },
   showLiveNotes: true,
   cacheStats: { entries: 0, hits: 0, bytes: 0 },
-  rustEngine: { engine: "rust", version: "11.1.0", calls: 0, avgLatencyMs: 0 },
+  rustEngine: { engine: "rust", version: "11.1.1", calls: 0, avgLatencyMs: 0 },
   localLlmStatus: null,
   playbooks: [],
   playbookDiagnostics: [],
